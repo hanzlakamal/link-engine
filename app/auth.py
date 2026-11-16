@@ -136,7 +136,7 @@ RULES: list[tuple[str, str, str]] = [
     ("*", r"^/account", "client"),
     ("*", r"^/(settings|team|audit)", "admin"),
     ("POST", r"^/projects$", "manager"),
-    ("POST", r"^/p/\d+/(settings|accounts|competitors|playbooks|jobs|import|pins)", "manager"),
+    ("POST", r"^/p/\d+/(settings|accounts|competitors|playbooks|jobs|import|pins|indexer)", "manager"),
     ("POST", r"^/p/\d+/(opportunities|content|tasks|articles|contacts|outreach|links|social|agent)", "builder"),
     ("POST", r".*", "admin"),
 ]

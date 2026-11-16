@@ -4,9 +4,10 @@
 {% for c in f.children %}{{ render(c) }}{% endfor %}</fieldset>
 {% else %}
 <div style="margin:8px 0">
-<label style="display:block;font-weight:500">{{ f.label }}{% if f.value != f.default and f.type not in ('list','json') %} <span class="chip action">custom</span>{% endif %}</label>
+<label style="display:block;font-weight:500">{{ f.label }}{% if f.value != f.default and f.type not in ('list','json','multi') %} <span class="chip action">custom</span>{% endif %}</label>
 {% if f.type == 'bool' %}<input type="checkbox" name="{{ f.path }}" {{ 'checked' if f.value }}>
 {% elif f.type == 'select' %}<select name="{{ f.path }}">{% for c in f.choices %}<option {{ 'selected' if c == f.value }}>{{ c }}</option>{% endfor %}</select>
+{% elif f.type == 'multi' %}{% for c in f.choices %}<label style="margin-right:14px"><input type="checkbox" name="{{ f.path }}" value="{{ c }}" {{ 'checked' if c in f.value }}> {{ c }}</label>{% endfor %}
 {% elif f.type == 'number' %}<input type="number" step="{{ f.step }}" name="{{ f.path }}" value="{{ f.value }}">
 {% elif f.type == 'json' %}<input name="{{ f.path }}" value="{{ f.value }}" style="width:100%">
 {% else %}<input name="{{ f.path }}" value="{{ f.value }}" style="width:100%">{% endif %}

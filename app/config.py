@@ -35,13 +35,15 @@ class Settings(BaseSettings):
     public_base_url: str = "https://engine.buzzscouts.com"  # used in unsubscribe links
     brevo_api_key: str = ""
     hunter_api_key: str = ""
+    speedyindex_api_key: str = ""  # backlink indexer (optional)
+    rapid_indexer_api_key: str = ""  # backlink indexer (optional)
     brave_api_key: str = ""  # optional search provider for the Launch Kit (niche finder / parasite SERPs)
     require_2fa_for_admins: bool = False
 
 
 # Editable from the UI (Global settings). DATABASE_URL / SECRET_KEY stay env-only (bootstrap).
 SECRET_KEYS = ("anthropic_api_key", "ahrefs_api_key", "dataforseo_login", "dataforseo_password", "admin_password",
-               "brevo_api_key", "hunter_api_key", "brave_api_key")
+               "brevo_api_key", "hunter_api_key", "brave_api_key", "speedyindex_api_key", "rapid_indexer_api_key")
 PLAIN_KEYS = ("app_name", "public_base_url", "model_default", "model_premium", "worker_poll_seconds", "job_max_attempts",
               "require_2fa_for_admins")
 _cache: dict = {"t": 0.0, "v": None}
@@ -200,6 +202,14 @@ DEFAULTS: dict = {
         "niche_pages_per_run": 120,
         "niche_min_relevance": 6,
         "niche_blocklist": [],
+    },
+    # Backlink indexer (app/indexers.py). Tick any number of providers on the Indexer tab; empty = off.
+    "indexer": {
+        "providers": [],  # speedyindex, rapid_url_indexer (one, several, or none)
+        "max_urls_per_run": 200,  # per provider per click (each URL costs ~1 credit)
+        "include_tier2": True,  # also index tier-2 pointer posts (they pass strength to tier-1 articles)
+        "auto_submit_new": False,  # send each new live link ~30 min after it goes live (off = only when you click)
+        "bing_mode": False,  # Rapid URL Indexer: also push to Bing (+1 credit/URL, not refundable)
     },
     # Social & Community engine (Reddit + Quora answers via Telegram). Empty = Claude fills it ("Suggest targets").
     "social": {

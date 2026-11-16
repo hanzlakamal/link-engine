@@ -1150,6 +1150,85 @@ def launch_run(pid: int, what: str, request: Request, db: Session = Depends(get_
     return RedirectResponse(f"/p/{pid}/launch", status_code=303)
 
 
+# ---------------------------------------------------------------- Backlink indexer (app/indexers.py)
+@app.get("/p/{pid}/indexer", response_class=HTMLResponse)
+def indexer_page(pid: int, request: Request, check: int = 0, db: Session = Depends(get_db)):
+    from app import indexers
+    from app.models import IndexTask
+
+    p = _project(db, pid)
+    ic = project_cfg(p)["indexer"]
+    known = indexers.known_urls(db, p)
+    status = indexers.url_status(db, pid)
+    provs = []
+    for prov in indexers.PROVIDERS.values():
+        bal = ""
+        if check and prov.key:  # balance calls are free but slow: only when asked
+            try:
+                bal = prov.balance()
+            except Exception as e:  # noqa: BLE001
+                bal = f"error: {str(e)[:120]}"
+        provs.append({"p": prov, "has_key": bool(prov.key), "on": prov.name in (ic["providers"] or []),
+                      "pending": len(indexers.pending_for(db, p, prov, known)) if prov.key else 0, "balance": bal})
+    tasks = db.scalars(select(IndexTask).where(IndexTask.project_id == pid).order_by(IndexTask.id.desc()).limit(40)).all()
+    running = db.scalars(select(Job.type).where(Job.project_id == pid, Job.type.like("index_%"),
+                                                Job.status.in_(("queued", "running")))).all()
+    counts = Counter(status.values())
+    rows = [(u, status.get(u, "not sent")) for u in known] + [(u, st) for u, st in status.items() if st == "indexed"]
+    return templates.TemplateResponse(request, "indexer.html", {
+        "p": p, "tab": "indexer", "ic": ic, "provs": provs, "tasks": tasks, "running": running, "rows": rows[:150],
+        "n_known": len(known) + counts.get("indexed", 0), "counts": counts, "is_admin": me(request).role == "admin",
+        "labels": {k: v.label for k, v in indexers.PROVIDERS.items()}})
+
+
+@app.post("/p/{pid}/indexer/providers")
+async def indexer_providers(pid: int, request: Request, db: Session = Depends(get_db)):
+    """Tick any number of providers for this project; admins can paste / replace API keys here too."""
+    from app import indexers
+
+    p = _project(db, pid)
+    form = await request.form()
+    u = me(request)
+    keys = []
+    if u.role == "admin":
+        for prov in indexers.PROVIDERS.values():
+            val = (form.get(f"key_{prov.name}") or "").strip()
+            if val:
+                row = db.get(AppSetting, prov.key_setting) or AppSetting(key=prov.key_setting)
+                row.value = encrypt(val)
+                db.add(row)
+                keys.append(prov.key_setting)
+    chosen = [n for n in indexers.PROVIDERS if n in form.getlist("providers")]
+    st = dict(p.settings or {})
+    st["indexer"] = {**st.get("indexer", {}), "providers": chosen, "auto_submit_new": bool(form.get("auto_submit_new"))}
+    p.settings = st
+    audit(db, u.id, f"Indexer providers: {', '.join(chosen) or 'none'}" + (f" (keys: {', '.join(keys)})" if keys else ""), pid)
+    db.commit()
+    if keys:
+        invalidate_settings()
+    return RedirectResponse(f"/p/{pid}/indexer", status_code=303)
+
+
+@app.post("/p/{pid}/indexer/run/{what}")
+def indexer_run(pid: int, what: str, request: Request, urls: str = Form(""), only: str = Form(""),
+                db: Session = Depends(get_db)):
+    _project(db, pid)
+    if what == "submit":
+        enqueue(db, "index_submit", pid, only=only or None)
+    elif what == "manual":
+        lst = [x.strip() for x in re.split(r"[\s,]+", urls) if x.strip().startswith(("http://", "https://"))]
+        if not lst:
+            raise HTTPException(400, "Paste at least one URL starting with https://")
+        enqueue(db, "index_submit", pid, urls=lst[:10000], only=only or None)
+    elif what == "refresh":
+        enqueue(db, "index_refresh", pid)
+    else:
+        raise HTTPException(404)
+    audit(db, me(request).id, f"Indexer: {what}", pid)
+    db.commit()
+    return RedirectResponse(f"/p/{pid}/indexer", status_code=303)
+
+
 @app.post("/p/{pid}/launch/asset/{asset}")
 def launch_asset(pid: int, asset: str, db: Session = Depends(get_db)):
     from app.launch_engine import ASSETS
@@ -1178,6 +1257,9 @@ def launch_opp(pid: int, oid: int, request: Request, action: str = Form(...), pr
                 raise HTTPException(400, "Profile URL must start with https://")
             o.data = {**(o.data or {}), "profile_url": profile_url}
             _add_earned_link(db, pid, profile_url, f"https://{p.domain}/", o.kind, u.id)
+            from app.worker import queue_auto_index
+
+            queue_auto_index(db, p)
     elif action == "write" and o.kind == "parasite_kw":
         o.status = "approved"
         enqueue(db, "launch_write", pid, opportunity_id=oid, n=1)
@@ -1254,7 +1336,9 @@ async def save_settings(pid: int, request: Request, db: Session = Depends(get_db
 SECRET_LABELS = [("anthropic_api_key", "Anthropic API key"), ("ahrefs_api_key", "Ahrefs API key"),
                  ("dataforseo_login", "DataForSEO login"), ("dataforseo_password", "DataForSEO password"),
                  ("brevo_api_key", "Brevo API key (outreach sending)"), ("hunter_api_key", "Hunter.io API key (optional contact finder)"),
-                 ("brave_api_key", "Brave Search API key (optional, Launch Kit search)")]
+                 ("brave_api_key", "Brave Search API key (optional, Launch Kit search)"),
+                 ("speedyindex_api_key", "SpeedyIndex API key (optional backlink indexer)"),
+                 ("rapid_indexer_api_key", "Rapid URL Indexer API key (optional backlink indexer)")]
 
 
 @app.get("/settings", response_class=HTMLResponse)

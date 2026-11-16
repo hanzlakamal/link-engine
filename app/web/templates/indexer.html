@@ -1,0 +1,71 @@
+{% extends "base.html" %}{% block body %}
+{% if running %}<div class="banner">Running / queued: {{ running|join(', ') }}. Refresh in a minute.</div>{% endif %}
+
+<div class="card" style="margin-bottom:16px">
+<h3 style="margin:0 0 6px">Indexing services <small>(optional: use none, one, or several together)</small></h3>
+<p><small>Each ticked service gets every new backlink once. Using two gives a better chance a stubborn URL gets crawled, at twice the credits.
+Nothing runs until you click, unless "send new links by themselves" is on.</small></p>
+<form method="post" action="/p/{{p.id}}/indexer/providers">
+<div class="grid">
+{% for x in provs %}<div class="card" style="border:1px solid var(--line)">
+<label class="row" style="font-weight:600"><input type="checkbox" name="providers" value="{{ x.p.name }}" {{ 'checked' if x.on }} {{ '' if x.has_key or is_admin else 'disabled' }}>
+{{ x.p.label }}
+<span class="chip {{ 'win' if x.on and x.has_key else ('warn' if x.on else '') }}">{{ 'on' if x.on and x.has_key else ('needs API key' if x.on else ('ready' if x.has_key else 'not connected')) }}</span></label>
+<small>{{ {'speedyindex': 'Fast; per-URL report shows soon after crawling. Credits are not refunded.',
+           'rapid_url_indexer': '1 credit per URL, refunded for every URL not indexed after 14 days. Report after ~4 days.'}[x.p.name] }}
+<a href="{{ x.p.signup }}" target="_blank" rel="noopener">Get a key &nearr;</a></small>
+{% if x.has_key %}<p><small>{{ x.pending }} backlink(s) not sent here yet{% if x.balance %} &middot; balance: <b>{{ x.balance }}</b>{% endif %}</small></p>{% endif %}
+{% if is_admin %}<input type="password" name="key_{{ x.p.name }}" placeholder="{{ 'Replace API key' if x.has_key else 'Paste API key' }}" autocomplete="off" style="width:100%;margin-top:6px">{% endif %}
+</div>{% endfor %}
+</div>
+<label class="row" style="margin-top:8px"><input type="checkbox" name="auto_submit_new" {{ 'checked' if ic.auto_submit_new }}>
+Send new links by themselves (~30 min after a link goes live or you mark a site done)</label>
+<div class="row" style="margin-top:8px"><button class="primary">Save indexers</button>
+<a href="?check=1"><small>Check balances</small></a>
+<a href="/p/{{p.id}}/settings"><small>More options (per-run cap, tier-2, Bing mode) in Settings &rarr; Backlink indexer</small></a></div>
+{% if not is_admin %}<p><small class="muted">Only admins can add API keys (they are shared by all projects).</small></p>{% endif %}
+</form>
+</div>
+
+<div class="stats">
+<div class="stat"><b>{{ n_known }}</b><span>backlinks known</span></div>
+<div class="stat"><b>{{ counts.get('waiting', 0) }}</b><span>sent, waiting</span></div>
+<div class="stat"><b>{{ counts.get('indexed', 0) }}</b><span>indexed</span></div>
+<div class="stat"><b>{{ counts.get('not indexed', 0) }}</b><span>not indexed (yet)</span></div>
+</div>
+
+<div class="grid" style="margin-top:16px">
+<div class="card"><h3>Start indexing</h3>
+{% set active = provs|selectattr('on')|selectattr('has_key')|list %}
+{% if active %}
+<form method="post" action="/p/{{p.id}}/indexer/run/submit" class="row">
+<select name="only"><option value="">All ticked services ({{ active|map(attribute='p.label')|join(' + ') }})</option>
+{% for x in active %}<option value="{{ x.p.name }}">Only {{ x.p.label }}</option>{% endfor %}</select>
+<button class="primary">Index new backlinks</button></form>
+<p><small>Sends up to {{ ic.max_urls_per_run }} not-yet-sent URLs per service: published articles{{ ', tier-2 pointers' if ic.include_tier2 }}, and links earned / profiles marked done.</small></p>
+<form method="post" action="/p/{{p.id}}/indexer/run/refresh" class="inline"><button>Refresh results</button></form>
+<small>Free status check. Indexing usually takes 1-7 days.</small>
+<h4 style="margin:14px 0 4px">Or paste URLs</h4>
+<form method="post" action="/p/{{p.id}}/indexer/run/manual">
+<textarea name="urls" rows="5" placeholder="One URL per line (any backlink, even ones the engine doesn't know about)" style="width:100%"></textarea>
+<div class="row"><select name="only"><option value="">All ticked services</option>
+{% for x in active %}<option value="{{ x.p.name }}">Only {{ x.p.label }}</option>{% endfor %}</select><button>Index these</button></div></form>
+{% else %}<p class="muted">Tick at least one service above and add its API key to start.</p>{% endif %}
+</div>
+
+<div class="card tbl"><h3>Batches <small>(latest)</small></h3>
+<table><tr><th>When</th><th>Service</th><th>URLs</th><th>Indexed</th><th>Status</th></tr>
+{% for t in tasks %}<tr><td><small>{{ t.created_at.strftime('%Y-%m-%d %H:%M') if t.created_at }}</small></td>
+<td>{{ labels.get(t.provider, t.provider) }}{% if t.data.manual %} <small>(pasted)</small>{% endif %}</td>
+<td>{{ t.submitted }}</td><td>{{ t.indexed }}</td>
+<td><span class="chip {{ 'win' if t.status=='done' else ('warn' if t.status=='failed' else '') }}">{{ t.status }}</span>
+{% if t.error %}<br><small class="muted">{{ t.error[:140] }}</small>{% endif %}</td></tr>
+{% else %}<tr><td colspan="5" class="muted">Nothing sent yet.</td></tr>{% endfor %}</table></div>
+</div>
+
+<div class="card tbl" style="margin-top:16px"><h3>Backlinks <small>(newest first)</small></h3>
+<table><tr><th>URL</th><th>Index status</th></tr>
+{% for u, st in rows %}<tr><td><a href="{{ u }}" target="_blank" rel="noopener"><small>{{ u[:110] }}</small></a></td>
+<td><span class="chip {{ 'win' if st=='indexed' else ('warn' if st=='not indexed' else '') }}">{{ st }}</span></td></tr>
+{% else %}<tr><td colspan="2" class="muted">No backlinks yet. Publish from the Launch Kit or mark sites done.</td></tr>{% endfor %}</table></div>
+{% endblock %}

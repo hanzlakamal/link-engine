@@ -308,3 +308,20 @@ class LearnedSite(TimestampMixin, Base):
     avg_link_score: Mapped[float | None] = mapped_column(Float, nullable=True)
     score: Mapped[float] = mapped_column(Float, default=0, index=True)
     data: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class IndexTask(TimestampMixin, Base):
+    """One batch of URLs sent to one indexing service (app/indexers.py)."""
+
+    __tablename__ = "index_tasks"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    provider: Mapped[str] = mapped_column(String(40), index=True)
+    task_id: Mapped[str] = mapped_column(String(80), default="")
+    urls: Mapped[list] = mapped_column(JSON, default=list)
+    submitted: Mapped[int] = mapped_column(Integer, default=0)
+    indexed: Mapped[int] = mapped_column(Integer, default=0)
+    status: Mapped[str] = mapped_column(String(20), default="submitted", index=True)  # submitted|processing|done|failed
+    error: Mapped[str] = mapped_column(Text, default="")
+    report: Mapped[dict] = mapped_column(JSON, default=dict)  # {"indexed": [...], "unindexed": [...]}
+    data: Mapped[dict] = mapped_column(JSON, default=dict)

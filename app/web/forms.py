@@ -18,6 +18,7 @@ SECTION_LABELS = {
     "social": "Social & Community (Reddit + Quora answers in Telegram)",
     "pinterest": "Pinterest (pins from your products)",
     "agent": "AI teammate",
+    "indexer": "Backlink indexer",
     "launch": "Launch Kit (parasite SEO, niche finder, tiered links)",
 }
 HELP = {
@@ -99,8 +100,14 @@ HELP.update({
     "launch.niche_searches_per_run": "Searches per niche-finder run (cost: ~$0.002 each on DataForSEO).",
     "launch.niche_pages_per_run": "Max new sites fetched and classified per run (~$0.001 per 15 sites with Haiku).",
     "launch.niche_min_relevance": "Keep sites Claude rates at least this relevant (0-10).",
+    "indexer.providers": "Indexing services to use. Tick none, one or several: every new backlink is sent to each ticked one (keys on the Indexer tab).",
+    "indexer.max_urls_per_run": "Max URLs sent per provider per click (each URL costs about 1 credit).",
+    "indexer.include_tier2": "Also index tier-2 pointer posts so they pass strength to your tier-1 articles.",
+    "indexer.auto_submit_new": "Send each new live backlink by itself ~30 minutes after it goes live. Off = only when you click.",
+    "indexer.bing_mode": "Rapid URL Indexer only: also push to Bing (+1 credit per URL, not refunded).",
     "launch.niche_blocklist": "Domains never suggested again (the ✕ button adds here).",
 })
+MULTI = {"indexer.providers": ["speedyindex", "rapid_url_indexer"]}  # checkboxes, any number
 CHOICES = {"automation.default_mode": ["approve", "auto", "off"], "publishing.own_blog_status": ["publish", "draft"],
            "launch.search_provider": ["dataforseo", "brave"]}
 
@@ -118,7 +125,9 @@ def fields(effective: dict, defaults: dict = DEFAULTS, prefix: str = "") -> list
         if isinstance(dv, dict) and dv:
             out.append({**f, "type": "group", "children": fields(v if isinstance(v, dict) else {}, dv, path + ".")})
             continue
-        if path in CHOICES:
+        if path in MULTI:
+            f.update(type="multi", value=list(v or []), choices=MULTI[path])
+        elif path in CHOICES:
             f.update(type="select", value=v, choices=CHOICES[path])
         elif isinstance(dv, bool):
             f.update(type="bool", value=bool(v))
@@ -162,7 +171,10 @@ def parse(form, defaults: dict = DEFAULTS, prefix: str = "") -> dict:
             if sub:
                 out[k] = sub
             continue
-        v = _coerce(dv, form.get(path))
+        if path in MULTI:
+            v = [x for x in MULTI[path] if x in (form.getlist(path) if hasattr(form, "getlist") else [])]
+        else:
+            v = _coerce(dv, form.get(path))
         if v != dv:
             out[k] = v
     return out

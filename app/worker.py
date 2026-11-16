@@ -257,7 +257,19 @@ def _publish(s, project, payload):
                          status="pending", content_item_id=item.id, credited_to=payload.get("user_id")))
     pipeline.event(s, project.id, f"{item.channel}: {res.message} {res.url}", "win", user_id=payload.get("user_id"))
     launch_engine.after_publish(s, project, item)
+    queue_auto_index(s, project)
     return {"ok": True, "url": res.url}
+
+
+def queue_auto_index(s, project) -> None:
+    """If auto-submit is on, batch new links into one index_submit ~30 min from now (one queued job at a time)."""
+    if not project_cfg(project)["indexer"]["auto_submit_new"]:
+        return
+    from app.models import Job
+
+    if s.scalar(select(Job.id).where(Job.project_id == project.id, Job.type == "index_submit",
+                                     Job.status == "queued")) is None:
+        enqueue(s, "index_submit", project.id, delay_s=1800)
 
 
 def _publish_pin(s, project, item, payload):
@@ -503,6 +515,29 @@ def _launch_index_check(s, project, payload):
 
     r = launch_engine.index_check(s, project)
     pipeline.event(s, project.id, r.get("error") or f"Index check: {r['indexed']}/{r['checked']} indexed.", "info")
+    return r
+
+
+@job("index_submit")
+def _index_submit(s, project, payload):
+    from app import indexers
+
+    r = indexers.submit(s, project, payload.get("urls"), payload.get("only"))
+    if r.get("submitted") or r.get("error"):
+        per = ", ".join(f"{k}: {v}" for k, v in (r.get("per_provider") or {}).items())
+        pipeline.event(s, project.id, (f"Indexer: sent {r['submitted']} URL(s) ({per}). " if r.get("submitted") else "")
+                       + (r.get("error") or "Click Refresh results on the Indexer tab in a day or two."),
+                       "warn" if r.get("error") else "action")
+    return r
+
+
+@job("index_refresh")
+def _index_refresh(s, project, payload):
+    from app import indexers
+
+    r = indexers.refresh(s, project)
+    pipeline.event(s, project.id, r.get("error") or f"Indexer: {r['indexed']} backlink(s) confirmed indexed so far.",
+                   "warn" if r.get("error") else "info")
     return r
 
 
