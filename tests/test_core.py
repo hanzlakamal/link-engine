@@ -368,7 +368,7 @@ def test_types_hub_outreach_smoke(monkeypatch):
         assert not ok and "unsubscribed" in msg
         c.status = "new"
         ok, msg, _ = outreach.send_email(s, p, it)
-        assert not ok and ("Brevo" in msg or "postal" in msg or "paused" in msg)
+        assert not ok and ("engine" in msg or "postal" in msg or "paused" in msg)
     with TestClient(app) as cl:
         cl.post("/login", data={"email": "admin@test.com", "password": "pw"})
         cl.post("/projects", data={"name": "Aff", "domain": "aff.com", "type": "affiliate"})
@@ -835,7 +835,8 @@ def test_ai_teammate_approves_clean_email_when_sender_ready(monkeypatch):
     from app.config import get_settings
     from app.models import Contact, ContentItem, Job
 
-    monkeypatch.setattr(get_settings(), "brevo_api_key", "x", raising=False)
+    monkeypatch.setattr(get_settings(), "engine_url", "http://engine", raising=False)
+    monkeypatch.setattr(get_settings(), "engine_key", "ee_x", raising=False)
     with session_scope() as s:
         p = Project(name="Agent Two", domain="agent2-test.com", type="ecommerce",
                     settings={"sender": {"name": "Zayn Kye", "email": "hi@mail.agent2-test.com", "postal_address": "1 Main St"}})

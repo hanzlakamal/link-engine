@@ -1,7 +1,7 @@
 {% extends "base.html" %}{% block body %}
 <div class="card" style="margin-bottom:12px"><div class="row">
 <b>Ready to send:</b>
-<span class="chip {{ 'win' if ready.brevo else 'warn' }}">Brevo key</span>
+<span class="chip {{ 'win' if ready.engine else 'warn' }}">Email engine</span>
 <span class="chip {{ 'win' if ready.sender else 'warn' }}">sender email</span>
 <span class="chip {{ 'win' if ready.address else 'warn' }}">postal address</span>
 <span class="chip {{ 'win' if ready.inbox else 'warn' }}">reply inbox</span>

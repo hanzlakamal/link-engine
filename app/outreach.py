@@ -1,4 +1,4 @@
-"""Outreach & PR: contact finding, compliant sending via Brevo, inbox processing.
+"""Outreach & PR: contact finding, sending through the email engine, inbox processing.
 
 Every send passes: contact not unsubscribed/bounced -> daily cap (email warm-up ramp) ->
 business hours -> unsubscribe link + postal address + List-Unsubscribe header.
@@ -116,46 +116,123 @@ def best_contact(contacts):
     return sorted(ok, key=lambda c: (is_generic(c.email), not c.name, c.id))[0] if ok else None
 
 
+class Deferred(Exception):
+    """Email can't go out right now (engine switch off, warm-up cap, no mailbox, engine down). It stays approved."""
+
+
+def _engine(method: str, path: str, **kw) -> dict:
+    st = get_settings()
+    r = httpx.request(method, st.engine_url.rstrip("/") + path, headers={"Authorization": f"Bearer {st.engine_key}"}, timeout=60, **kw)
+    if r.status_code >= 300:
+        raise RuntimeError(f"email engine {r.status_code}: {r.text[:200]}")
+    return r.json()
+
+
+def _slug(v: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", (v or "").lower()).strip("-")[:60]
+
+
 def send_email(s: Session, project: Project, item: ContentItem, test_to: str = "") -> tuple[bool, str, str]:
-    """Returns (ok, message, message_id). Caller handles limits/approval state."""
+    """Send through the email engine. Returns (ok, message, message_id); raises Deferred when it should wait.
+
+    The engine picks the mailbox (pool `links`, or `pr` for journalist pitches), warms it up, applies the shared
+    do-not-contact list + cooldowns, adds the footer/unsubscribe and reads replies. Brand = this project.
+    """
     cfg = project_cfg(project)
     st = get_settings()
-    snd = cfg["sender"]
+    snd, biz = cfg["sender"], cfg["business"]
     contact = s.get(Contact, item.contact_id) if item.contact_id else None
     if test_to:  # preview copy to a teammate; never touches the real contact
         from types import SimpleNamespace
 
-        contact = SimpleNamespace(email=test_to, name="", status="new", unsub_token="test-preview")
+        contact = SimpleNamespace(id=0, email=test_to, name="", status="new")
     if contact is None:
         return False, "No contact on this email. Click 'Find contact' on the opportunity first.", ""
     if contact.status in ("unsubscribed", "bounced"):
         return False, f"Contact is {contact.status}; not sending.", ""
     if st.email_paused and not test_to:
         return False, "Email sending is paused (Global settings). Nothing was sent.", ""
-    if not st.brevo_api_key or not snd.get("email"):
-        return False, "Set Brevo API key (Global settings) and sender email (project Settings).", ""
+    if not (st.engine_url and st.engine_key):
+        return False, "Connect the email engine (Global settings: Email engine URL + key).", ""
     if not snd.get("postal_address"):
         return False, "Set sender postal address in project Settings (legally required in commercial email).", ""
-    unsub = f"{st.public_base_url.rstrip('/')}/u/{contact.unsub_token}"
-    body = item.body.strip()
-    text = f"{body}\n\n--\n{snd['postal_address']}\nNot interested? One click and we won't email again: {unsub}"
-    html = "".join(f"<p>{line}</p>" for line in body.split("\n\n")).replace("\n", "<br>")
-    html += (f'<p style="color:#888;font-size:12px">{snd["postal_address"]}<br>'
-             f'Not interested? <a href="{unsub}">Click here</a> and we won\'t email again.</p>')
+    opp = s.get(Opportunity, item.opportunity_id) if item.opportunity_id else None
+    is_pr = bool(opp and (opp.kind or "").startswith("pr"))
+    company = biz.get("business_name") or project.name
     payload = {
-        "sender": {"name": snd.get("name") or project.name, "email": snd["email"]},
-        "to": [{"email": contact.email, "name": contact.name or contact.email}],
-        "subject": ("[TEST] " if test_to else "") + item.title, "htmlContent": html, "textContent": text,
-        "headers": {"List-Unsubscribe": f"<{unsub}>", "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"},
+        "client_ref": f"ci{item.id}" + (f"-test-{secrets.token_hex(4)}" if test_to else ""),
+        "thread_key": None if test_to else f"contact{contact.id}",
+        "pool": cfg["outreach"].get("engine_pr_pool" if is_pr else "engine_pool") or ("pr" if is_pr else "links"),
+        "brand": _slug(project.domain) or _slug(project.name), "company": _slug(biz.get("legal_name") or company),
+        "to": contact.email, "subject": item.title, "text": item.body.strip(),
+        "site": opp.domain if opp else None, "footer": {"company": company, "address": snd["postal_address"]},
+        "test": bool(test_to),
     }
-    if snd.get("reply_to"):
-        payload["replyTo"] = {"email": snd["reply_to"]}
-    r = httpx.post("https://api.brevo.com/v3/smtp/email", json=payload, timeout=30,
-                   headers={"api-key": st.brevo_api_key, "accept": "application/json"})
-    if r.status_code >= 300:
-        return False, f"Brevo {r.status_code}: {r.text[:200]}", ""
-    contact.status, contact.last_contacted = "contacted", utcnow()
-    return True, f"Sent to {contact.email}", r.json().get("messageId", "")
+    try:
+        r = _engine("POST", "/v1/send", json=payload)
+    except Exception as e:  # noqa: BLE001  engine down: wait, don't fail the email
+        raise Deferred(f"email engine unreachable ({e})") from e
+    if r.get("status") == "sent":
+        if not test_to:
+            contact.status, contact.last_contacted = "contacted", utcnow()
+        return True, f"Sent to {contact.email}" + (f" (from {r['from']})" if r.get("from") else ""), r.get("message_id", "")
+    reason = r.get("reason", "")
+    if r.get("status") == "deferred" or reason in ("no_mailbox_in_pool", "daily_limit"):
+        raise Deferred(f"email engine: {reason}")
+    if not test_to and reason.startswith("do_not_contact:"):
+        contact.status = "bounced" if reason.endswith(":bounced") else "unsubscribed"
+    return False, f"Blocked by email engine: {reason}" + (f" ({r['error']})" if r.get("error") else ""), ""
+
+
+def apply_engine_events(s: Session) -> dict:
+    """Replies / bounces / unsubscribes from the email engine -> contacts, reply labels and reply drafts."""
+    from app import ai
+    from app.models import AppSetting
+
+    st = get_settings()
+    out = {"replies": 0, "bounces": 0, "unsubscribes": 0}
+    if not (st.engine_url and st.engine_key):
+        return out
+    row = s.get(AppSetting, "engine_cursor")
+    if row is None:
+        row = AppSetting(key="engine_cursor", value="0")
+        s.add(row)
+    after = int(row.value or 0)
+    while True:
+        d = _engine("GET", "/v1/events", params={"after": after, "limit": 200})
+        for ev in d["events"]:
+            m = re.match(r"ci(\d+)$", ev.get("client_ref") or "")
+            it = s.get(ContentItem, int(m.group(1))) if m else None
+            c = s.get(Contact, it.contact_id) if it and it.contact_id else None
+            if c is None:
+                continue
+            data = ev.get("data") or {}
+            if ev["type"] == "bounce":
+                if data.get("hard", True):
+                    c.status = "bounced"
+                out["bounces"] += 1
+            elif ev["type"] in ("unsubscribe", "complaint"):
+                c.status = "unsubscribed"
+                out["unsubscribes"] += 1
+            elif ev["type"] == "reply":
+                project = s.get(Project, it.project_id)
+                c.status = "replied"
+                sender = project_cfg(project)["sender"].get("name") or project.name
+                subject = data.get("subject") or ""
+                res = ai.classify_reply(project.name, project.domain, subject, data.get("snippet") or "", sender)
+                c.data = {**(c.data or {}), "last_reply": res.get("summary", ""), "label": res.get("label", "")}
+                if res.get("label") == "link_placed" and c.opportunity_id:
+                    s.get(Opportunity, c.opportunity_id).status = "done"
+                if res.get("draft_reply"):
+                    s.add(ContentItem(project_id=project.id, opportunity_id=c.opportunity_id, contact_id=c.id,
+                                      channel="outreach_email", content_type="reply", title="Re: " + subject.removeprefix("Re: "),
+                                      body=res["draft_reply"], data={"notes": f"{res.get('label')}: {res.get('summary')}"}))
+                out["replies"] += 1
+        after = d["next"]
+        row.value = str(after)
+        if len(d["events"]) < 200:
+            break
+    return out
 
 
 def due_followups(s: Session, project: Project) -> list[ContentItem]:

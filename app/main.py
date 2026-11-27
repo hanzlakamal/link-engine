@@ -588,7 +588,10 @@ def test_email(pid: int, cid: int, request: Request, title: str = Form(""), body
     u = me(request)
     if title or body:
         c.title, c.body = title or c.title, body or c.body
-    ok, msg, _ = outreach.send_email(db, _project(db, pid), c, test_to=u.email)
+    try:
+        ok, msg, _ = outreach.send_email(db, _project(db, pid), c, test_to=u.email)
+    except outreach.Deferred as d:
+        ok, msg = False, str(d)
     db.add(Event(project_id=pid, user_id=u.id, level="info" if ok else "warn",
                  message=f"Test email to {u.email}: " + ("sent, check your inbox" if ok else msg)))
     db.commit()
@@ -1335,7 +1338,7 @@ async def save_settings(pid: int, request: Request, db: Session = Depends(get_db
 
 SECRET_LABELS = [("anthropic_api_key", "Anthropic API key"), ("ahrefs_api_key", "Ahrefs API key"),
                  ("dataforseo_login", "DataForSEO login"), ("dataforseo_password", "DataForSEO password"),
-                 ("brevo_api_key", "Brevo API key (outreach sending)"), ("hunter_api_key", "Hunter.io API key (optional contact finder)"),
+                 ("engine_key", "Email engine key (outreach sending, ee_...)"), ("hunter_api_key", "Hunter.io API key (optional contact finder)"),
                  ("brave_api_key", "Brave Search API key (optional, Launch Kit search)"),
                  ("speedyindex_api_key", "SpeedyIndex API key (optional backlink indexer)"),
                  ("rapid_indexer_api_key", "Rapid URL Indexer API key (optional backlink indexer)")]
@@ -1548,7 +1551,7 @@ def outreach_page(pid: int, request: Request, page: int = 1, status: str = "", l
                      Opportunity.status.in_(("new", "approved", "in_progress"))).order_by(Opportunity.created_at.desc()).limit(50)).all()
     counts = dict(db.execute(select(Contact.status, func.count()).where(Contact.project_id == pid).group_by(Contact.status)).all())
     cfg = project_cfg(p)
-    ready = {"brevo": bool(get_settings().brevo_api_key), "sender": bool(cfg["sender"].get("email")),
+    ready = {"engine": bool(get_settings().engine_url and get_settings().engine_key), "sender": bool(cfg["sender"].get("email")),
              "address": bool(cfg["sender"].get("postal_address")),
              "inbox": bool(db.scalar(select(PlatformAccount).where(PlatformAccount.project_id == pid,
                                                                     PlatformAccount.platform == "imap_inbox")))}

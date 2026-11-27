@@ -123,8 +123,8 @@ class Run:
             miss.append("sender email")
         if not snd.get("postal_address"):
             miss.append("postal address")
-        if not get_settings().brevo_api_key:
-            miss.append("Brevo API key")
+        if not (get_settings().engine_url and get_settings().engine_key):
+            miss.append("email engine (Global settings)")
         return miss
 
     def _item(self, iid: int) -> ContentItem:

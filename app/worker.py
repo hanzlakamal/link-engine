@@ -319,12 +319,13 @@ def _send_email(s, project, payload):
         pipeline.event(s, project.id, f"Outside business hours ({cfg['outreach']['timezone']}). '{item.title[:40]}' "
                        "stays approved; click Send again during business hours.", "info")
         return {"deferred": "hours"}
-    ok, msg = limits.allow(s, cfg, project.id, "email", account_age_days=outreach._ramp_age_days(s, project.id))
-    if not ok:
+    # Warm-up caps and mailbox rotation live in the email engine now.
+    try:
+        ok, msg, mid = outreach.send_email(s, project, item)
+    except outreach.Deferred as d:
         item.status = "scheduled"
-        pipeline.event(s, project.id, f"{msg} (warm-up). Email stays approved; send tomorrow.", "info")
-        return {"deferred": msg}
-    ok, msg, mid = outreach.send_email(s, project, item)
+        pipeline.event(s, project.id, f"{d}. '{item.title[:40]}' stays approved; it goes out later.", "info")
+        return {"deferred": str(d)}
     if not ok:
         item.status, item.data = "failed", {**(item.data or {}), "error": msg}
         pipeline.event(s, project.id, f"Email not sent: {msg}", "warn")
@@ -365,9 +366,16 @@ def _check_inbox(s, project, payload):
     from app.models import Contact
 
     cfg = project_cfg(project)
+    st = get_settings()
+    engine_on = bool(st.engine_url and st.engine_key)
+    ev = outreach.apply_engine_events(s) if engine_on else {}
     acct = s.scalar(select(PlatformAccount).where(PlatformAccount.project_id == project.id,
                     PlatformAccount.platform == "imap_inbox", PlatformAccount.active.is_(True)))
     if acct is None:
+        if engine_on:  # outreach replies come from the engine; the IMAP inbox is only needed for journalist requests
+            pipeline.event(s, project.id, f"Email engine: {ev.get('replies', 0)} replies, {ev.get('bounces', 0)} bounces, "
+                           f"{ev.get('unsubscribes', 0)} unsubscribes.", "action" if ev.get("replies") else "info")
+            return ev
         pipeline.event(s, project.id, "No imap_inbox account connected (Accounts tab).", "action")
         return {"error": "no inbox"}
     replies = prs = 0
@@ -392,6 +400,8 @@ def _check_inbox(s, project, payload):
                                       data={**req, "source": dom}))
                     prs += 1
             continue
+        if engine_on:  # contact replies are handled from engine events (apply_engine_events)
+            continue
         c = s.scalar(select(Contact).where(Contact.project_id == project.id, Contact.email == m["from"]))
         if c is None:
             continue
@@ -409,6 +419,7 @@ def _check_inbox(s, project, payload):
                               channel="outreach_email", content_type="reply", title="Re: " + m["subject"].removeprefix("Re: "),
                               body=res["draft_reply"], data={"notes": f"{res.get('label')}: {res.get('summary')}"}))
         replies += 1
+    replies += ev.get("replies", 0)
     pipeline.event(s, project.id, f"Inbox: {replies} replies, {prs} new journalist requests.", "action" if replies or prs else "info")
     return {"replies": replies, "pr_requests": prs}
 

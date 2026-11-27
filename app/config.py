@@ -33,7 +33,9 @@ class Settings(BaseSettings):
     job_max_attempts: int = 1  # 1 = never auto-retry; failed jobs wait for a manual re-run
     app_name: str = "Buzz Scouts Engine"
     public_base_url: str = "https://engine.buzzscouts.com"  # used in unsubscribe links
-    brevo_api_key: str = ""
+    brevo_api_key: str = ""  # unused: outreach goes through the email engine (Brevo forbids cold email)
+    engine_url: str = ""  # email engine base URL, e.g. https://mail.buzzscouts.com
+    engine_key: str = ""  # email engine client key (ee_...)
     hunter_api_key: str = ""
     speedyindex_api_key: str = ""  # backlink indexer (optional)
     rapid_indexer_api_key: str = ""  # backlink indexer (optional)
@@ -44,9 +46,9 @@ class Settings(BaseSettings):
 
 # Editable from the UI (Global settings). DATABASE_URL / SECRET_KEY stay env-only (bootstrap).
 SECRET_KEYS = ("anthropic_api_key", "ahrefs_api_key", "dataforseo_login", "dataforseo_password", "admin_password",
-               "brevo_api_key", "hunter_api_key", "brave_api_key", "speedyindex_api_key", "rapid_indexer_api_key")
+               "engine_key", "hunter_api_key", "brave_api_key", "speedyindex_api_key", "rapid_indexer_api_key")
 PLAIN_KEYS = ("app_name", "public_base_url", "model_default", "model_premium", "worker_poll_seconds", "job_max_attempts",
-              "require_2fa_for_admins", "email_paused")
+              "require_2fa_for_admins", "email_paused", "engine_url")
 _cache: dict = {"t": 0.0, "v": None}
 
 
@@ -156,6 +158,9 @@ DEFAULTS: dict = {
         "pr_sources": ["qwoted.com", "featured.com", "sourcebottle.com", "helpareporter.com", "sourceofsources.com",
                        "connectively.us", "terkel.io"],
         "max_contacts_per_site": 2,
+        # Email engine pools: link outreach vs digital PR (separate sending domains)
+        "engine_pool": "links",
+        "engine_pr_pool": "pr",
     },
     "publishing": {
         "own_blog_status": "publish",  # publish | draft  (what Approve does on the blog hub)
