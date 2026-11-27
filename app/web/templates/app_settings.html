@@ -12,6 +12,7 @@
 <p><label>App name</label><br><input name="app_name" value="{{ s.app_name }}" style="width:100%"></p>
 <p><label>Public URL (for unsubscribe links)</label><br><input name="public_base_url" value="{{ s.public_base_url }}" style="width:100%"></p>
 <p><label>Email engine URL (all outreach is sent through it)</label><br><input name="engine_url" value="{{ s.engine_url }}" placeholder="https://outreach.buzzscouts.com" style="width:100%"></p>
+<p><label>Outbound: App Promoter URL</label><br><input name="outbound_url" value="{{ s.outbound_url }}" placeholder="https://promoter.buzzscouts.com" style="width:100%"></p>
 <p><label><input type="checkbox" name="email_paused" {{ 'checked' if s.email_paused }}> <b>Pause all outreach email</b> (nothing is sent to contacts; test copies to yourself still work)</label></p>
 <p><label><input type="checkbox" name="require_2fa_for_admins" {{ 'checked' if s.require_2fa_for_admins }}> Require 2FA for admins</label></p>
 <p><label>Worker poll interval (seconds)</label><br><input type="number" name="worker_poll_seconds" value="{{ s.worker_poll_seconds }}"></p>

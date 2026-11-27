@@ -10,6 +10,9 @@
 <div class="mini">{% for l,v in g.stats %}<div><b>{{ v }}</b><span>{{ l }}</span></div>{% endfor %}</div>
 {% if g.needs %}<ul class="needs">{% for n in g.needs %}<li>{{ n }}</li>{% endfor %}</ul>
 {% else %}<p class="ok">Working. Nothing needs you here.</p>{% endif %}
+{% if g.rows %}<div class="rows">{% for n, line in g.rows %}<div><b>{{ n }}</b> <small class="muted">{{ line }}</small></div>{% endfor %}</div>{% endif %}
+{% if g.note %}<p class="muted" style="margin:8px 0 0"><small>{{ g.note }}</small></p>{% endif %}
+{% if g.link %}<a class="btn" href="{{ g.link }}" target="_blank" rel="noopener" style="margin-top:8px">Open ↗</a>{% endif %}
 {% endif %}</div>
 {% endfor %}</div>
 <style>
@@ -19,7 +22,7 @@
 .h-green{background:var(--win)}.h-amber{background:var(--warn)}.h-red{background:var(--bad)}.h-soon{background:var(--line)}
 .headline{margin:12px 0 6px}.headline b{font-size:2em;display:block;line-height:1.1}.headline span{color:var(--muted)}
 .mini{display:grid;grid-template-columns:repeat(2,1fr);gap:6px 14px;margin:8px 0}.mini b{font-size:1.15em;margin-right:6px}.mini span{color:var(--muted);font-size:.9em}
-ul.needs{margin:8px 0 0;padding-left:18px}ul.needs li{margin:3px 0}p.ok{color:var(--win);margin:8px 0 0}
+.rows{margin-top:10px;display:grid;gap:4px}ul.needs{margin:8px 0 0;padding-left:18px}ul.needs li{margin:3px 0}p.ok{color:var(--win);margin:8px 0 0}
 </style>
 
 {% if pc.show_parked %}<div class="card" style="margin-bottom:16px"><div class="row"><h3 style="margin:0">AI teammate</h3>

@@ -953,3 +953,29 @@ def test_sections_nav_progress_and_split():
         page = cl.get(f"/p/{pid}").text
         assert "Editorial links" not in page and "Content Agent moves in here" in page
         assert cl.get("/").status_code == 200
+
+
+def test_outbound_section_reads_app_promoter(monkeypatch):
+    """Phase 3: Outbound card shows App Promoter's summary; not configured -> how to connect."""
+    from fastapi.testclient import TestClient
+
+    from app import modules
+    from app.config import get_settings
+    from app.main import app
+
+    summary = {"health": "amber", "needs": [{"level": "amber", "text": "Autopilot is off: nothing moves."}], "autopilot": False,
+               "scanner_secs": 120, "totals": {"installs": 2, "sent": 85, "followups_sent": 0, "human_readers": 1, "replied": 0},
+               "campaigns": [{"name": "ImageFix", "installs": 2, "replied": 0, "human_readers": 1, "sent": 39, "followups_sent": 0,
+                              "bounce_pct": 7.7, "status": "active"}]}
+    with TestClient(app) as cl:
+        cl.post("/login", data={"email": "admin@test.com", "password": "pw"})
+        cl.post("/projects", data={"name": "Apps", "domain": "buzzscouts.com", "type": "saas"})
+        pid = [x for x in cl.get("/api/projects").json() if x["domain"] == "buzzscouts.com"][0]["id"]
+        cl.post(f"/p/{pid}/platform", data={"m_outbound": "on", "focus": "outbound"})
+        monkeypatch.setattr(get_settings(), "outbound_token", "", raising=False)
+        modules._OUT_CACHE.update(t=0.0, v=None)
+        assert "Connect App Promoter" in cl.get(f"/p/{pid}").text
+        monkeypatch.setattr(get_settings(), "outbound_token", "t" * 30, raising=False)
+        monkeypatch.setattr(modules, "outbound_summary", lambda: summary)
+        page = cl.get(f"/p/{pid}").text
+        assert "Installs" in page and "Autopilot is off" in page and "7.7% bounced" in page

@@ -36,6 +36,8 @@ class Settings(BaseSettings):
     brevo_api_key: str = ""  # unused: outreach goes through the email engine (Brevo forbids cold email)
     engine_url: str = ""  # email engine base URL, e.g. https://mail.buzzscouts.com
     engine_key: str = ""  # email engine client key (ee_...)
+    outbound_url: str = "https://promoter.buzzscouts.com"  # App Promoter (Outbound section engine)
+    outbound_token: str = ""  # App Promoter Settings > Platform token
     hunter_api_key: str = ""
     speedyindex_api_key: str = ""  # backlink indexer (optional)
     rapid_indexer_api_key: str = ""  # backlink indexer (optional)
@@ -46,9 +48,9 @@ class Settings(BaseSettings):
 
 # Editable from the UI (Global settings). DATABASE_URL / SECRET_KEY stay env-only (bootstrap).
 SECRET_KEYS = ("anthropic_api_key", "ahrefs_api_key", "dataforseo_login", "dataforseo_password", "admin_password",
-               "engine_key", "hunter_api_key", "brave_api_key", "speedyindex_api_key", "rapid_indexer_api_key")
+               "engine_key", "outbound_token", "hunter_api_key", "brave_api_key", "speedyindex_api_key", "rapid_indexer_api_key")
 PLAIN_KEYS = ("app_name", "public_base_url", "model_default", "model_premium", "worker_poll_seconds", "job_max_attempts",
-              "require_2fa_for_admins", "email_paused", "engine_url")
+              "require_2fa_for_admins", "email_paused", "engine_url", "outbound_url")
 _cache: dict = {"t": 0.0, "v": None}
 
 

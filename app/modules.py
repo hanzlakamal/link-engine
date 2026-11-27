@@ -30,7 +30,7 @@ MODULES: dict[str, dict] = {
     "content": {"label": "Content", "goal": "Articles on your own site that rank", "tabs": [],
                 "soon": "Content Agent moves in here in Phase 4. Until then, own-blog articles are under Links > Publishing."},
     "outbound": {"label": "Outbound", "goal": "Installs and sales from proof-based cold email", "tabs": [],
-                 "soon": "App Promoter moves in here in Phase 3. Until then it runs at promoter.buzzscouts.com.",
+                 "soon": "Runs on App Promoter. Connect it in Global settings (Outbound URL + platform token).",
                  "link": "https://promoter.buzzscouts.com"},
 }
 SETUP_TABS = [("settings", "Settings"), ("accounts", "Accounts"), ("competitors", "Competitors")]
@@ -80,7 +80,7 @@ def _n(db: Session, q) -> int:
 
 def progress(db: Session, project: Project, key: str) -> dict:
     """{health, headline: (label, value), stats: [(label, value)], needs: [text], note}"""
-    return {"links": _links, "pr": _pr, "traffic": _traffic}.get(key, _soon)(db, project, key)
+    return {"links": _links, "pr": _pr, "traffic": _traffic, "outbound": _outbound}.get(key, _soon)(db, project, key)
 
 
 def _health(needs: list[tuple[str, str]]) -> tuple[str, list[str]]:
@@ -162,6 +162,48 @@ def _traffic(db: Session, p: Project, _key: str) -> dict:
     return {"health": "amber" if pending else "green", "headline": ("Drafts waiting", pending),
             "stats": [("Posted", int(by.get("posted", 0))), ("Approved", s.get("approved", 0)), ("Threads seen", s.get("seen", 0))],
             "needs": needs}
+
+
+_OUT_CACHE: dict = {"t": 0.0, "v": None}
+
+
+def outbound_summary() -> dict | None:
+    """App Promoter summary (cached 60s). None when not configured; {"error": ...} when unreachable."""
+    import time
+
+    import httpx
+
+    st = get_settings()
+    if not (st.outbound_url and st.outbound_token):
+        return None
+    if _OUT_CACHE["v"] is not None and time.monotonic() - _OUT_CACHE["t"] < 60:
+        return _OUT_CACHE["v"]
+    try:
+        r = httpx.get(st.outbound_url.rstrip("/") + "/api/platform/summary", headers={"x-platform-token": st.outbound_token}, timeout=10)
+        v = r.json() if r.status_code == 200 else {"error": f"App Promoter answered {r.status_code}"}
+    except Exception as e:  # noqa: BLE001
+        v = {"error": f"App Promoter unreachable ({type(e).__name__})"}
+    _OUT_CACHE.update(t=time.monotonic(), v=v)
+    return v
+
+
+def _outbound(db: Session, p: Project, key: str) -> dict:
+    s = outbound_summary()
+    if s is None:
+        out = _soon(db, p, key)
+        out["note"] = "Connect App Promoter: Global settings > Outbound URL + platform token."
+        return out
+    link = get_settings().outbound_url
+    if s.get("error"):
+        return {"health": "red", "headline": ("Installs", 0), "stats": [], "needs": [s["error"]], "link": link}
+    t = s["totals"]
+    rows = [(c["name"], f"{c['installs']} installs · {c['replied']} replies · {c['human_readers']} real readers · "
+             f"{c['sent']} sent ({c['followups_sent']} follow-ups) · {c['bounce_pct']}% bounced · {c['status']}") for c in s["campaigns"]]
+    return {"health": s["health"], "headline": ("Installs", t["installs"]),
+            "stats": [("Emails sent", t["sent"]), ("Follow-ups sent", t["followups_sent"]), ("Real readers", t["human_readers"]),
+                      ("Replies", t["replied"])],
+            "needs": [n["text"] for n in s["needs"]], "rows": rows, "link": link,
+            "note": f"Autopilot {'on' if s['autopilot'] else 'off'}. Views within {s['scanner_secs'] // 60} min of sending are scanners, not counted."}
 
 
 def _soon(_db: Session, _p: Project, key: str) -> dict:

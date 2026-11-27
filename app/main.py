@@ -1364,7 +1364,7 @@ async def save_settings(pid: int, request: Request, db: Session = Depends(get_db
 
 SECRET_LABELS = [("anthropic_api_key", "Anthropic API key"), ("ahrefs_api_key", "Ahrefs API key"),
                  ("dataforseo_login", "DataForSEO login"), ("dataforseo_password", "DataForSEO password"),
-                 ("engine_key", "Email engine key (outreach sending, ee_...)"), ("hunter_api_key", "Hunter.io API key (optional contact finder)"),
+                 ("engine_key", "Email engine key (outreach sending, ee_...)"), ("outbound_token", "Outbound: App Promoter platform token"), ("hunter_api_key", "Hunter.io API key (optional contact finder)"),
                  ("brave_api_key", "Brave Search API key (optional, Launch Kit search)"),
                  ("speedyindex_api_key", "SpeedyIndex API key (optional backlink indexer)"),
                  ("rapid_indexer_api_key", "Rapid URL Indexer API key (optional backlink indexer)")]
