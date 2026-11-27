@@ -1,0 +1,169 @@
+"""Platform sections ("modules"). Each one has ONE goal, its own tabs and a progress screen that answers in 10 seconds:
+what did it do, is it working, what does it need from me.
+
+Per project (settings["platform"]): which sections are on, and one focus section.
+Shared setup (Settings, Accounts, Competitors) belongs to the project, not a section.
+"""
+from __future__ import annotations
+
+from datetime import timedelta
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.config import get_settings, project_cfg
+from app.models import Contact, ContentItem, EarnedLink, Opportunity, PlatformAccount, Project, utcnow
+
+# Opportunity kinds that are relationship work (PR section). Everything else is self-published (Links section).
+PR_KINDS = ("pr_target", "pr_request", "link_gap", "outreach_list", "gift_guide", "blogger_review", "vendor_case_study",
+            "charity", "roundup", "podcast")
+EMAIL_CHANNELS = ("email", "outreach_email")
+
+MODULES: dict[str, dict] = {
+    "links": {"label": "Links", "goal": "Self-published links: directories, profiles, platform articles",
+              "tabs": [("opportunities", "Opportunities"), ("launch", "Self-publish"), ("queue", "Publishing"),
+                       ("links", "Links earned"), ("indexer", "Indexer")]},
+    "pr": {"label": "PR", "goal": "Editorial links and press: journalists, link gap, gift guides",
+           "tabs": [("opportunities", "Targets"), ("outreach", "Outreach")]},
+    "traffic": {"label": "Traffic", "goal": "Visitors from communities: Reddit, Quora, Pinterest",
+                "tabs": [("social", "Community")]},
+    "content": {"label": "Content", "goal": "Articles on your own site that rank", "tabs": [],
+                "soon": "Content Agent moves in here in Phase 4. Until then, own-blog articles are under Links > Publishing."},
+    "outbound": {"label": "Outbound", "goal": "Installs and sales from proof-based cold email", "tabs": [],
+                 "soon": "App Promoter moves in here in Phase 3. Until then it runs at promoter.buzzscouts.com.",
+                 "link": "https://promoter.buzzscouts.com"},
+}
+SETUP_TABS = [("settings", "Settings"), ("accounts", "Accounts"), ("competitors", "Competitors")]
+# Parked: still reachable by URL, hidden from navigation until they earn a place again.
+PARKED_TABS = [("tasks", "Playbook tasks")]
+DEFAULT_ON = ["links", "pr", "traffic"]
+
+
+def platform_cfg(project: Project) -> dict:
+    raw = (project.settings or {}).get("platform") or {}
+    on = [m for m in raw.get("modules", DEFAULT_ON) if m in MODULES] or ["links"]
+    focus = raw.get("focus") if raw.get("focus") in on else on[0]
+    return {"modules": on, "focus": focus, "show_parked": bool(raw.get("show_parked"))}
+
+
+def indexer_on(project: Project) -> bool:
+    return bool(project_cfg(project).get("indexer", {}).get("providers"))
+
+
+def nav(project: Project, tab: str, module_param: str = "") -> dict:
+    """Navigation for the project header: sections (with sub-tabs), setup, parked."""
+    pc = platform_cfg(project)
+    active = module_param if module_param in MODULES else next(
+        (k for k in pc["modules"] if any(t == tab for t, _ in MODULES[k]["tabs"])), "")
+    if tab == "opportunities" and not module_param:
+        active = "links"
+    sections = []
+    for k in pc["modules"]:
+        m = MODULES[k]
+        tabs = [(t, l) for t, l in m["tabs"] if t != "indexer" or indexer_on(project) or tab == "indexer"]
+        first = tabs[0][0] if tabs else ""
+        sections.append({"key": k, "label": m["label"], "tabs": tabs, "first": first, "soon": m.get("soon"),
+                         "focus": k == pc["focus"], "on": k == active})
+    return {"sections": sections, "active": active, "setup": SETUP_TABS,
+            "parked": PARKED_TABS if pc["show_parked"] else []}
+
+
+def tab_url(pid: int, tab: str, module: str = "") -> str:
+    base = f"/p/{pid}" + ("" if tab == "overview" else f"/{tab}")
+    return base + (f"?module={module}" if tab == "opportunities" and module else "")
+
+
+# ------------------------------------------------------------------ progress screens
+def _n(db: Session, q) -> int:
+    return db.scalar(q) or 0
+
+
+def progress(db: Session, project: Project, key: str) -> dict:
+    """{health, headline: (label, value), stats: [(label, value)], needs: [text], note}"""
+    return {"links": _links, "pr": _pr, "traffic": _traffic}.get(key, _soon)(db, project, key)
+
+
+def _health(needs: list[tuple[str, str]]) -> tuple[str, list[str]]:
+    levels = [lv for lv, _ in needs]
+    return ("red" if "red" in levels else "amber" if levels else "green"), [t for _, t in needs]
+
+
+def _links(db: Session, p: Project, _key: str) -> dict:
+    week = utcnow() - timedelta(days=7)
+    live = _n(db, select(func.count()).select_from(EarnedLink).where(EarnedLink.project_id == p.id, EarnedLink.status == "live"))
+    lost = _n(db, select(func.count()).select_from(EarnedLink).where(EarnedLink.project_id == p.id, EarnedLink.status == "lost"))
+    items = select(func.count()).select_from(ContentItem).where(ContentItem.project_id == p.id, ContentItem.channel.notin_(EMAIL_CHANNELS))
+    to_approve = _n(db, items.where(ContentItem.status.in_(("draft", "pending_approval"))))
+    published7 = _n(db, items.where(ContentItem.status == "published", ContentItem.updated_at >= week))
+    failed = _n(db, items.where(ContentItem.status == "failed"))
+    opps = _n(db, select(func.count()).select_from(Opportunity).where(Opportunity.project_id == p.id, Opportunity.status == "new",
+                                                                     Opportunity.kind.notin_(PR_KINDS)))
+    needs = []
+    if p.needs_input:
+        needs.append(("red", f"Needs a competitor with data: {p.needs_input}"))
+    if failed:
+        needs.append(("red", f"{failed} posts failed to publish (Publishing > Failed: retry or fix)."))
+    if to_approve:
+        needs.append(("amber", f"{to_approve} posts waiting for your approval (Publishing)."))
+    if not opps and not live:
+        needs.append(("amber", "No opportunities yet: run discovery on the Overview."))
+    health, texts = _health(needs)
+    return {"health": health, "headline": ("Live links", live),
+            "stats": [("Published (7d)", published7), ("Lost links", lost), ("To approve", to_approve), ("Open opportunities", opps)],
+            "needs": texts}
+
+
+def _pr(db: Session, p: Project, _key: str) -> dict:
+    week = utcnow() - timedelta(days=7)
+    st = get_settings()
+    contacts = select(func.count()).select_from(Contact).where(Contact.project_id == p.id)
+    replied = _n(db, contacts.where(Contact.status == "replied"))
+    emails = select(func.count()).select_from(ContentItem).where(ContentItem.project_id == p.id, ContentItem.channel.in_(EMAIL_CHANNELS))
+    sent7 = _n(db, emails.where(ContentItem.status == "published", ContentItem.updated_at >= week))
+    to_approve = _n(db, emails.where(ContentItem.status.in_(("draft", "pending_approval"))))
+    replies_to_send = _n(db, emails.where(ContentItem.content_type == "reply", ContentItem.status.in_(("draft", "pending_approval"))))
+    requests = _n(db, select(func.count()).select_from(Opportunity).where(Opportunity.project_id == p.id, Opportunity.kind == "pr_request",
+                                                                         Opportunity.status == "new"))
+    pr_links = _n(db, select(func.count()).select_from(EarnedLink).where(EarnedLink.project_id == p.id, EarnedLink.status == "live",
+                                                                        EarnedLink.kind.in_(PR_KINDS + ("outreach",))))
+    needs = []
+    if not (st.engine_url and st.engine_key):
+        needs.append(("red", "Email engine not connected (Global settings)."))
+    elif st.email_paused:
+        needs.append(("amber", "Outreach email is paused (Global settings)."))
+    if not project_cfg(p)["sender"].get("postal_address"):
+        needs.append(("red", "Sender postal address missing (Settings > Sender)."))
+    if replies_to_send:
+        needs.append(("amber", f"{replies_to_send} reply drafts to review: someone answered (Publishing)."))
+    if to_approve - replies_to_send > 0:
+        needs.append(("amber", f"{to_approve - replies_to_send} pitches waiting for approval (Publishing)."))
+    if requests:
+        needs.append(("amber", f"{requests} new journalist requests (Targets)."))
+    health, texts = _health(needs)
+    return {"health": health, "headline": ("Editorial links", pr_links),
+            "stats": [("Pitches sent (7d)", sent7), ("Replies", replied), ("Journalist requests", requests), ("To approve", to_approve)],
+            "needs": texts}
+
+
+def _traffic(db: Session, p: Project, _key: str) -> dict:
+    acct = db.scalar(select(PlatformAccount).where(PlatformAccount.project_id == p.id, PlatformAccount.platform == "social_engine",
+                                                   PlatformAccount.active.is_(True)))
+    if acct is None:
+        return {"health": "amber", "headline": ("Drafts waiting", 0), "stats": [],
+                "needs": ["Community engine not connected (Accounts > social_engine)."]}
+    from app import social
+
+    s = social.call(acct, "GET", "/api/stats") or {}
+    if s.get("error"):
+        return {"health": "red", "headline": ("Drafts waiting", 0), "stats": [], "needs": [f"Community engine unreachable: {s['error']}"]}
+    by = s.get("byStatus") or {}
+    pending = int(by.get("pending", 0))
+    needs = [f"{pending} Reddit/Quora drafts to post or skip (Community)."] if pending else []
+    return {"health": "amber" if pending else "green", "headline": ("Drafts waiting", pending),
+            "stats": [("Posted", int(by.get("posted", 0))), ("Approved", s.get("approved", 0)), ("Threads seen", s.get("seen", 0))],
+            "needs": needs}
+
+
+def _soon(_db: Session, _p: Project, key: str) -> dict:
+    m = MODULES[key]
+    return {"health": "soon", "headline": None, "stats": [], "needs": [], "note": m.get("soon"), "link": m.get("link")}

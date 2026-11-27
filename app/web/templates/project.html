@@ -1,13 +1,28 @@
 {% extends "base.html" %}{% block body %}
-<div class="stats" style="margin-bottom:16px">
-<div class="stat"><b>{{ f.found }}</b><span>Opportunities found</span></div>
-<div class="stat"><b>{{ f.approved }}</b><span>Approved / in progress</span></div>
-<div class="stat"><b>{{ f.awaiting_approval }}</b><span>Awaiting your approval</span></div>
-<div class="stat"><b>{{ f.published }}</b><span>Published / sent</span></div>
-<div class="stat"><b>{{ f.live_links }}</b><span>Live links</span></div>
-</div>
+<div class="sections-grid">
+{% for k in pc.modules %}{% set m = MODULES[k] %}{% set g = progress[k] %}
+<div class="card section-card {{ 'focus-card' if k == pc.focus }}" id="section-{{ k }}">
+<div class="row"><span class="hdot h-{{ g.health }}"></span><h3 style="margin:0">{{ m.label }}</h3>{% if k == pc.focus %}<span class="chip">focus</span>{% endif %}
+<span style="flex:1"></span><small class="muted">{{ m.goal }}</small></div>
+{% if g.health == 'soon' %}<p class="muted">{{ g.note }}</p>{% if g.link %}<a class="btn" href="{{ g.link }}" target="_blank" rel="noopener">Open ↗</a>{% endif %}
+{% else %}
+<div class="headline"><b>{{ g.headline[1] }}</b><span>{{ g.headline[0] }}</span></div>
+<div class="mini">{% for l,v in g.stats %}<div><b>{{ v }}</b><span>{{ l }}</span></div>{% endfor %}</div>
+{% if g.needs %}<ul class="needs">{% for n in g.needs %}<li>{{ n }}</li>{% endfor %}</ul>
+{% else %}<p class="ok">Working. Nothing needs you here.</p>{% endif %}
+{% endif %}</div>
+{% endfor %}</div>
+<style>
+.sections-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;margin-bottom:16px}
+.section-card.focus-card{border-color:var(--accent)}
+.hdot{width:12px;height:12px;border-radius:50%;display:inline-block}
+.h-green{background:var(--win)}.h-amber{background:var(--warn)}.h-red{background:var(--bad)}.h-soon{background:var(--line)}
+.headline{margin:12px 0 6px}.headline b{font-size:2em;display:block;line-height:1.1}.headline span{color:var(--muted)}
+.mini{display:grid;grid-template-columns:repeat(2,1fr);gap:6px 14px;margin:8px 0}.mini b{font-size:1.15em;margin-right:6px}.mini span{color:var(--muted);font-size:.9em}
+ul.needs{margin:8px 0 0;padding-left:18px}ul.needs li{margin:3px 0}p.ok{color:var(--win);margin:8px 0 0}
+</style>
 
-<div class="card" style="margin-bottom:16px"><div class="row"><h3 style="margin:0">AI teammate</h3>
+{% if pc.show_parked %}<div class="card" style="margin-bottom:16px"><div class="row"><h3 style="margin:0">AI teammate</h3>
 <small>{{ (p.settings or {}).get('agent', {}).get('display_name') or 'AI teammate' }} · today ${{ '%.2f'|format(agent_spent) }} of ${{ '%.2f'|format(agent_cap) }}</small>
 <span style="flex:1"></span>
 {% if agent_job %}<span class="chip action">{{ 'stopping…' if agent_job.status == 'stopping' else ('working… step ' ~ ((agent_job.result or {}).get('step', 0)) if agent_job.status == 'running' else 'queued') }}</span>
@@ -20,6 +35,7 @@
 {% else %}<p class="muted">Click <b>Run AI teammate</b> when you start work: it checks replies, drafts and sends pitches within your limits, builds pins, scans Reddit/Quora and leaves a briefing here. Human-only work (sign-ups, Reddit/Quora posting) is assigned to the project's teammate.</p>{% endif %}
 </div>
 
+{% endif %}
 <div class="grid">
 <div class="card"><h3>Run</h3>
 <div class="row">
@@ -35,35 +51,20 @@
 {% for j in jobs %}<div><small>{{ j.type }}</small> <span class="chip {{ 'win' if j.status=='done' else ('warn' if j.status=='failed' else '') }}">{{ j.status }}</span>{% if j.error %} <small title="{{ j.error }}">{{ j.error[:80] }}</small>{% endif %}</div>{% endfor %}
 </div>
 
-<div class="card"><h3>Playbooks</h3>
+{% if pc.show_parked %}<div class="card"><h3>Playbooks <small class="muted">(parked)</small></h3>
 {% for n,c in playbooks %}{% set pb = c() %}{% if p.type in pb.types %}
 <form method="post" action="/p/{{p.id}}/playbooks/{{n}}" class="row" style="margin-bottom:8px">
 <button {{ 'class=primary' if pb.stage==p.stage }}>Apply</button><span><b>{{ pb.label }}</b><br><small>{{ pb.description }}</small></span></form>
-{% endif %}{% endfor %}</div>
-
-<div class="card"><h3>Social &amp; Community engine</h3>
-{% if social is none %}<p class="muted">Not connected. Accounts tab &rarr; <b>social_engine</b>: URL of this brand's traffic-engine service + its ENGINE_API_TOKEN.</p>
-{% elif social.error %}<p class="muted">Engine unreachable: {{ social.error }}</p>
-{% else %}<p>{% for k,v in social.byStatus.items() %}<span class="chip">{{ k }} {{ v }}</span> {% endfor %}<span class="chip win">approved {{ social.approved }}</span> <small>{{ social.seen }} threads seen</small></p>
-<p><small>{{ social.brand or '' }} · Reddit{{ ' + Quora' if social.quora else '' }}</small></p>
-{% for r in social.recent[:5] %}<div><small>{{ r.status }} · {{ 'Quora' if r.source == 'quora' else 'r/' ~ (r.sub or r.subreddit) }}</small> {{ (r.title or '')[:70] }}</div>{% endfor %}
-<div class="row" style="margin-top:8px"><form method="post" action="/p/{{p.id}}/social/scan" class="inline"><button class="primary" {{ 'disabled' if social.scanning }}>{{ 'Scanning…' if social.scanning else 'Scan now' }}</button></form>
-<form method="post" action="/p/{{p.id}}/jobs/suggest_social" class="inline"><button title="Claude fills empty fields in Settings > Social & Community from your site">Suggest targets</button></form>
-<a class="btn" href="/p/{{ p.id }}/settings#social">Edit targets</a> <small>Drafts arrive in Telegram.</small></div>{% endif %}
-</div>
-
-<div class="card"><h3>Strategies</h3>
-{% for n,c in strategies %}<div><span class="chip {{ 'win' if c.ready else '' }}">{{ 'live' if c.ready else 'planned' }}</span> <b>{{ c.label }}</b><br><small>{{ c.description }}</small></div>{% endfor %}
-</div>
+{% endif %}{% endfor %}</div>{% endif %}
 </div>
 
 <div class="grid" style="margin-top:16px">
-<div class="card tbl"><h3>Top opportunities <a href="/p/{{p.id}}/opportunities" style="font-weight:400">all →</a></h3>
+<div class="card tbl"><h3>Top opportunities <a href="/p/{{p.id}}/opportunities?module=links" style="font-weight:400">all →</a></h3>
 <table>{% for o in top %}<tr><td><span class="chip">{{ o.kind }}</span></td><td>{{ o.title[:70] }}</td><td><b>{{ o.score }}</b></td></tr>
 {% else %}<tr><td class="muted">Run discovery to find opportunities.</td></tr>{% endfor %}</table>
 <p>{% for k,v in by_kind.items() %}<span class="chip">{{ k }}: {{ v }}</span> {% endfor %}</p></div>
-<div class="card"><h3>Next tasks <a href="/p/{{p.id}}/tasks" style="font-weight:400">all →</a></h3>
-{% for t in tasks %}<div><span class="chip">D{{ t.day }} · {{ t.module }}</span> {{ t.title }} <small>({{ t.owner }})</small></div>{% else %}<p class="muted">Apply a playbook.</p>{% endfor %}</div>
+{% if pc.show_parked %}<div class="card"><h3>Next tasks <a href="/p/{{p.id}}/tasks" style="font-weight:400">all →</a></h3>
+{% for t in tasks %}<div><span class="chip">D{{ t.day }} · {{ t.module }}</span> {{ t.title }} <small>({{ t.owner }})</small></div>{% else %}<p class="muted">Apply a playbook.</p>{% endfor %}</div>{% endif %}
 <div class="card"><h3>Activity</h3>
 {% for e in events %}<div><span class="chip {{ e.level }}">{{ e.level }}</span> {{ e.message }}</div>{% else %}<p class="muted">Nothing yet.</p>{% endfor %}</div>
 </div>

@@ -99,6 +99,11 @@ def _set_session(request: Request, response, user: User) -> None:
 
 templates.env.globals["ROLES"] = authz.ROLES
 templates.env.globals["app_name"] = lambda: get_settings().app_name
+from app import modules as platform_modules  # noqa: E402
+
+templates.env.globals["nav_for"] = platform_modules.nav
+templates.env.globals["tab_url"] = platform_modules.tab_url
+
 
 
 @app.get("/login", response_class=HTMLResponse)
@@ -183,7 +188,8 @@ def _back(pid: int, tab: str = "") -> RedirectResponse:
 def home(request: Request, db: Session = Depends(get_db)):
     u = me(request)
     projects = [p for p in db.scalars(select(Project).order_by(Project.created_at)) if authz.can_see_project(u, p.id)]
-    rows = [{"p": p, "f": funnel(db, p.id),
+    rows = [{"p": p, "f": funnel(db, p.id), "pc": platform_modules.platform_cfg(p),
+             "focus": platform_modules.progress(db, p, platform_modules.platform_cfg(p)["focus"]),
              "todo": db.scalar(select(func.count()).select_from(Task).where(Task.project_id == p.id, Task.status == "todo")) or 0}
             for p in projects]
     events = [e for e in db.scalars(select(Event).where(Event.level != "audit").order_by(Event.created_at.desc()).limit(40))
@@ -248,7 +254,24 @@ def project_page(pid: int, request: Request, db: Session = Depends(get_db)):
                                                  Job.status.in_(("queued", "running", "stopping"))).limit(1)),
         "agent_spent": agent_spent_today(db, pid),
         "agent_cap": project_cfg(p).get("agent", {}).get("daily_budget_usd", 2),
-        "strategies": [(n, c) for n, c in strategies.items()], "tab": "overview"})
+        "strategies": [(n, c) for n, c in strategies.items()], "tab": "overview",
+        "pc": platform_modules.platform_cfg(p), "MODULES": platform_modules.MODULES,
+        "progress": {k: platform_modules.progress(db, p, k) for k in platform_modules.platform_cfg(p)["modules"]}})
+
+
+@app.post("/p/{pid}/platform")
+async def save_platform(pid: int, request: Request, db: Session = Depends(get_db)):
+    """Which sections are on for this project, which one is the focus, show parked features."""
+    if not authz.at_least(me(request), "manager"):
+        raise HTTPException(403)
+    p = _project(db, pid)
+    form = await request.form()
+    on = [k for k in platform_modules.MODULES if form.get(f"m_{k}")] or ["links"]
+    focus = form.get("focus") if form.get("focus") in on else on[0]
+    p.settings = {**(p.settings or {}), "platform": {"modules": on, "focus": focus, "show_parked": bool(form.get("show_parked"))}}
+    db.add(Event(project_id=pid, user_id=me(request).id, message=f"Sections: {', '.join(on)} · focus {focus}"))
+    db.commit()
+    return RedirectResponse(f"/p/{pid}/settings?saved=1#sections", status_code=303)
 
 
 @app.post("/p/{pid}/competitors")
@@ -380,10 +403,13 @@ def auto_assign(pid: int, request: Request, db: Session = Depends(get_db)):
 
 @app.get("/p/{pid}/opportunities", response_class=HTMLResponse)
 def opportunities_page(pid: int, request: Request, kind: str = "", status: str = "new", mine: int = 0, page: int = 1,
-                       search: str = "",
+                       search: str = "", module: str = "links",
                        db: Session = Depends(get_db)):
     p = _project(db, pid)
-    q = select(Opportunity).where(Opportunity.project_id == pid)
+    module = "pr" if module == "pr" else "links"
+    in_section = (Opportunity.kind.in_(platform_modules.PR_KINDS) if module == "pr"
+                  else Opportunity.kind.notin_(platform_modules.PR_KINDS))
+    q = select(Opportunity).where(Opportunity.project_id == pid, in_section)
     if search.strip():
         from sqlalchemy import or_
 
@@ -399,9 +425,9 @@ def opportunities_page(pid: int, request: Request, kind: str = "", status: str =
     if status:
         q = q.where(Opportunity.status == status)
     opps, pager = paginate(q.order_by(Opportunity.score.desc(), Opportunity.id), page, db)
-    kinds = db.scalars(select(Opportunity.kind).where(Opportunity.project_id == pid).distinct()).all()
+    kinds = db.scalars(select(Opportunity.kind).where(Opportunity.project_id == pid, in_section).distinct()).all()
     return templates.TemplateResponse(request, "opportunities.html", {
-        "p": p, "opps": opps, "kinds": kinds, "kind": kind, "status": status, "mine": mine, "tab": "opportunities",
+        "p": p, "opps": opps, "kinds": kinds, "kind": kind, "status": status, "mine": mine, "tab": "opportunities", "module": module,
         "pager": pager, "search": search,
         "team": _team(db, pid), "names": {u.id: u.name or u.email for u in db.scalars(select(User))},
         "is_manager": authz.at_least(me(request), "manager"), "me": me(request)})
@@ -1308,7 +1334,7 @@ def settings_page(pid: int, request: Request, saved: int = 0, error: str = "", d
     eff = project_cfg(p)
     used = pipeline.over_budget(db, p, eff)[1]
     advanced = {k: v for k, v in (p.settings or {}).items() if k not in DEFAULTS}
-    return templates.TemplateResponse(request, "settings.html", {
+    return templates.TemplateResponse(request, "settings.html", {"pc": platform_modules.platform_cfg(_project(db, pid)), "MODULES": platform_modules.MODULES, 
         "p": p, "effective": eff, "fields": forms.fields(eff), "labels": forms.SECTION_LABELS, "advanced": advanced,
         "used": used, "saved": saved, "error": error, "tab": "settings"})
 

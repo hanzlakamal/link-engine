@@ -375,6 +375,8 @@ def test_types_hub_outreach_smoke(monkeypatch):
         pid = [x for x in cl.get("/api/projects").json() if x["domain"] == "aff.com"][0]["id"]
         for path in ("/outreach", "/accounts", "/queue", ""):
             assert cl.get(f"/p/{pid}{path}").status_code == 200, path
+        assert "Affiliate / content site launch" not in cl.get(f"/p/{pid}").text  # playbooks are parked by default
+        cl.post(f"/p/{pid}/platform", data={"m_links": "on", "m_pr": "on", "focus": "links", "show_parked": "on"})
         assert "Affiliate / content site launch" in cl.get(f"/p/{pid}").text
         assert "72-hour launch sprint" not in cl.get(f"/p/{pid}").text
         assert cl.get("/u/" + "x" * 30).status_code == 200  # public unsubscribe works without login
@@ -416,7 +418,7 @@ def test_builder_sees_only_assigned_and_filters_survive():
         assert "kind=gift_guide" in str(r.url)  # filter preserved after assigning
     with TestClient(app) as c:
         c.post("/login", data={"email": "bb@test.com", "password": "builder-pass-123"})
-        html = c.get(f"/p/{pid}/opportunities").text
+        html = c.get(f"/p/{pid}/opportunities?module=pr").text  # gift guides are PR work
         assert "MINE" in html and "OTHER" not in html
         assert c.post(f"/p/{pid}/opportunities/{other}", data={"action": "draft"}).status_code == 403
     authz._fails.clear()
@@ -451,9 +453,9 @@ def test_masking_pagination_person_links():
     with TestClient(app) as a:
         a.post("/login", data={"email": "adm2@test.com", "password": "admin-pass-1234"})
         assert "editor@site.com</small>" in a.get(f"/p/{pid}/outreach").text
-        o = a.get(f"/p/{pid}/opportunities?status=new").text
+        o = a.get(f"/p/{pid}/opportunities?status=new&module=pr").text  # link gap = PR section
         assert "page 1 of 2" in o and "Site 59" in o and "Site 0<" not in o
-        assert "Site 0" in a.get(f"/p/{pid}/opportunities?status=new&page=2").text
+        assert "Site 0" in a.get(f"/p/{pid}/opportunities?status=new&module=pr&page=2").text
         pl = a.get(f"/team/{bid}/links").text
         assert "https://x.com/post" in pl and "avg quality 80" in pl
     authz._fails.clear()
@@ -919,3 +921,35 @@ def test_import_link_profiles_between_projects():
         assert [(g.platform, g.handle, g.persona, g.secret, g.data["host"]) for g in got] == [
             ("blogger", "Craxout", "network", "enc", "123")]
         assert got[0].data["imported_from"]["project_id"] == aid
+
+
+def test_sections_nav_progress_and_split():
+    """Phase 2: sections in the nav, progress per section on the overview, PR vs Links opportunities."""
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+    from app.models import EarnedLink, Opportunity, Project
+    with TestClient(app) as cl:
+        cl.post("/login", data={"email": "admin@test.com", "password": "pw"})
+        cl.post("/projects", data={"name": "Sec", "domain": "sec.com", "type": "ecommerce"})
+        pid = [x for x in cl.get("/api/projects").json() if x["domain"] == "sec.com"][0]["id"]
+        with session_scope() as s:
+            s.add(Opportunity(project_id=pid, kind="pr_request", key="j1", title="JOURNO REQUEST"))
+            s.add(Opportunity(project_id=pid, kind="directory", key="d1", title="DIRECTORY SPOT"))
+            s.add(EarnedLink(project_id=pid, source_url="https://x.com/a", status="live", kind="directory"))
+        home = cl.get(f"/p/{pid}").text
+        for label in ("Links", "PR", "Traffic", "Live links", "Editorial links"):
+            assert label in home, label
+        assert "Playbook tasks" not in home and "Run AI teammate" not in home  # parked
+        links = cl.get(f"/p/{pid}/opportunities?module=links&search=SPOT").text
+        links_all = cl.get(f"/p/{pid}/opportunities?module=links&search=REQUEST").text
+        pr = cl.get(f"/p/{pid}/opportunities?module=pr").text
+        assert "DIRECTORY SPOT" in links and "JOURNO REQUEST" not in links_all
+        assert "JOURNO REQUEST" in pr and "DIRECTORY SPOT" not in pr
+        # sections setting: PR off, Content on as focus
+        cl.post(f"/p/{pid}/platform", data={"m_links": "on", "m_content": "on", "focus": "content"})
+        with session_scope() as s:
+            assert s.get(Project, pid).settings["platform"] == {"modules": ["links", "content"], "focus": "content", "show_parked": False}
+        page = cl.get(f"/p/{pid}").text
+        assert "Editorial links" not in page and "Content Agent moves in here" in page
+        assert cl.get("/").status_code == 200

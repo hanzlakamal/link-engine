@@ -7,12 +7,15 @@
 </div></div>
 
 <div class="card tbl" style="margin-bottom:16px">
-<table><tr><th>Project</th><th>Stage</th><th>Opportunities</th><th>Awaiting approval</th><th>Published</th><th>Live links</th><th>Open tasks</th><th></th></tr>
+<table><tr><th>Project</th><th>Focus</th><th>Main number</th><th>Status</th><th>Awaiting approval</th><th>Live links</th><th></th></tr>
 {% for r in rows %}<tr>
 <td><a href="/p/{{r.p.id}}"><b>{{ r.p.name }}</b></a><br><small>{{ r.p.domain }}{% if r.p.client %} · {{ r.p.client }}{% endif %}</small></td>
-<td><span class="chip">{{ r.p.stage }}</span></td><td>{{ r.f.found }}</td><td>{{ r.f.awaiting_approval }}</td><td>{{ r.f.published }}</td><td>{{ r.f.live_links }}</td><td>{{ r.todo }}</td>
+<td><span class="chip">{{ r.pc.focus|capitalize }}</span></td>
+<td>{% if r.focus.headline %}<b>{{ r.focus.headline[1] }}</b> <small>{{ r.focus.headline[0] }}</small>{% else %}<small class="muted">coming soon</small>{% endif %}</td>
+<td>{% set h = r.focus.health %}<span class="chip {{ 'win' if h == 'green' else ('warn' if h in ('amber','red') else '') }}">{{ {'green':'working','amber':'needs you','red':'not working','soon':'—'}[h] }}</span>{% if r.focus.needs %}<br><small>{{ r.focus.needs[0] }}</small>{% endif %}</td>
+<td>{{ r.f.awaiting_approval }}</td><td>{{ r.f.live_links }}</td>
 <td>{% if r.p.needs_input %}<span class="chip warn">needs input</span>{% endif %}</td></tr>
-{% else %}<tr><td colspan="8" class="muted">No projects yet.</td></tr>{% endfor %}
+{% else %}<tr><td colspan="7" class="muted">No projects yet.</td></tr>{% endfor %}
 </table></div>
 
 <div class="grid">

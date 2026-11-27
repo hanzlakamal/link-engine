@@ -1,5 +1,5 @@
 {% extends "base.html" %}{% block body %}
-<form class="row" method="get" style="margin-bottom:12px">
+<form class="row" method="get" style="margin-bottom:12px"><input type="hidden" name="module" value="{{ module }}">
 <input name="search" value="{{ search }}" placeholder="Search domain, URL, title or platform" style="min-width:260px">
 <select name="kind"><option value="">All kinds</option>{% for k in kinds %}<option {{ 'selected' if k==kind }}>{{ k }}</option>{% endfor %}</select>
 <select name="status">{% for s in ['new','approved','in_progress','done','snoozed','rejected',''] %}<option value="{{s}}" {{ 'selected' if s==status }}>{{ s or 'any status' }}</option>{% endfor %}</select>
@@ -26,4 +26,4 @@
 </td></tr>
 {% else %}<tr><td colspan="7" class="muted">No opportunities with this filter.</td></tr>{% endfor %}
 </table></div>
-{% from "_pager.html" import pager as pg %}{{ pg(pager, '&kind=' ~ kind ~ '&status=' ~ status ~ ('&mine=1' if mine else '') ~ ('&search=' ~ search|urlencode if search else '')) }}{% endblock %}
+{% from "_pager.html" import pager as pg %}{{ pg(pager, '&module=' ~ module ~ '&kind=' ~ kind ~ '&status=' ~ status ~ ('&mine=1' if mine else '') ~ ('&search=' ~ search|urlencode if search else '')) }}{% endblock %}

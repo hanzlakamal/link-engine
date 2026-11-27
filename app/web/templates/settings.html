@@ -1,6 +1,16 @@
 {% extends "base.html" %}{% from "_field.html" import render %}{% block body %}
 {% if saved %}<div class="banner" style="border-color:var(--win)">Saved.</div>{% endif %}
 {% if error %}<div class="banner" style="border-color:var(--bad)">Not saved: {{ error }}</div>{% endif %}
+<div class="card" id="sections" style="margin-bottom:16px"><h3>Sections</h3>
+<p class="muted" style="margin-top:0">Turn on only what this project needs right now, and pick one focus. Everything else stays out of the way.</p>
+<form method="post" action="/p/{{p.id}}/platform">
+{% for k, m in MODULES.items() %}<div class="row" style="margin:6px 0">
+<label style="min-width:150px"><input type="checkbox" name="m_{{ k }}" {{ 'checked' if k in pc.modules }}> <b>{{ m.label }}</b></label>
+<label><input type="radio" name="focus" value="{{ k }}" {{ 'checked' if k == pc.focus }}> focus</label>
+<small class="muted">{{ m.goal }}{% if m.soon %} · coming soon{% endif %}</small></div>{% endfor %}
+<p><label><input type="checkbox" name="show_parked" {{ 'checked' if pc.show_parked }}> Show parked features (AI teammate, playbooks, playbook tasks)</label></p>
+<button class="primary">Save sections</button></form></div>
+
 <form method="post" action="/p/{{p.id}}/settings">
 <div class="grid">
 <div class="card"><h3>Project</h3>

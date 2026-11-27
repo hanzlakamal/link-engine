@@ -10,7 +10,7 @@
 a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
 header{display:flex;gap:16px;align-items:center;padding:12px 20px;border-bottom:1px solid var(--line);background:var(--panel);flex-wrap:wrap}
 header .brand{font-weight:700}main{max-width:1200px;margin:0 auto;padding:20px 16px}
-nav.tabs{display:flex;gap:4px;flex-wrap:wrap;margin:8px 0 16px}nav.tabs a{padding:6px 12px;border-radius:6px;color:var(--muted)}nav.tabs a.on{background:var(--panel);color:var(--ink);border:1px solid var(--line)}
+nav.tabs{display:flex;gap:4px;flex-wrap:wrap;margin:8px 0 16px}nav.sections{margin-bottom:6px;align-items:center}nav.sections a{font-weight:600}nav.sections a.setup{font-weight:400;font-size:.92em}nav.sections a.soon{opacity:.55}nav.subtabs{margin-top:0;padding-left:8px;border-left:2px solid var(--line)}nav.subtabs a{font-size:.95em}.focus{color:var(--accent,#6cb4d9);font-size:.7em;vertical-align:2px}nav.tabs a{padding:6px 12px;border-radius:6px;color:var(--muted)}nav.tabs a.on{background:var(--panel);color:var(--ink);border:1px solid var(--line)}
 .grid{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(280px,1fr))}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px;min-width:0}
 .card h3{margin:0 0 10px;font-size:14px}
@@ -37,10 +37,16 @@ form.inline{display:inline}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:
 <main>
 {% if p is defined and p %}
 <h2 style="margin:0">{{ p.name }} <small>{{ p.domain }} · {{ p.stage }}</small></h2>
-<nav class="tabs">
-{% for t,l in [('overview','Overview'),('opportunities','Opportunities'),('launch','Launch Kit'),('indexer','Indexer'),('queue','Link publishing'),('outreach','Outreach & PR'),('links','Links earned'),('social','Social'),('accounts','Accounts'),('tasks','Playbook tasks'),('competitors','Competitors'),('settings','Settings')] %}
-<a href="/p/{{p.id}}{{ '' if t=='overview' else '/'+t }}" class="{{ 'on' if tab==t }}">{{ l }}</a>{% endfor %}
+{% set nv = nav_for(p, tab, (module if module is defined else '') or request.query_params.get('module', '')) %}
+<nav class="tabs sections">
+<a href="/p/{{p.id}}" class="{{ 'on' if tab=='overview' }}">Overview</a>
+{% for s in nv.sections %}<a href="{{ tab_url(p.id, s.first, s.key) if s.first else '/p/' ~ p.id ~ '#section-' ~ s.key }}" class="{{ 'on' if s.on }}{{ ' soon' if s.soon }}" title="{{ s.soon or '' }}">{{ s.label }}{% if s.focus %} <span class="focus" title="Focus section">●</span>{% endif %}</a>{% endfor %}
+<span style="flex:1"></span>
+{% for t,l in nv.setup + nv.parked %}<a href="/p/{{p.id}}/{{t}}" class="{{ 'on' if tab==t }} setup">{{ l }}</a>{% endfor %}
 </nav>
+{% for s in nv.sections if s.on and s.tabs|length > 1 %}<nav class="tabs subtabs">
+{% for t,l in s.tabs %}<a href="{{ tab_url(p.id, t, s.key) }}" class="{{ 'on' if tab==t }}">{{ l }}</a>{% endfor %}
+</nav>{% endfor %}
 {% if p.needs_input %}<div class="banner"><b>Needs your input:</b> {{ p.needs_input }}
 <form method="post" action="/p/{{p.id}}/competitors" class="row" style="margin-top:8px"><input name="domain" placeholder="competitor.com" required><button class="primary">Add competitor</button></form></div>{% endif %}
 {% endif %}
