@@ -1,7 +1,7 @@
 """Backlink indexer: sends new backlink URLs to a paid indexing service and tracks which got indexed.
 
 Providers (turn on none, one or several per project on the Indexer tab; each new URL goes to every enabled one):
-  speedyindex       - api.speedyindex.com v2, fast, report available right away
+  speedyindex       - api.speedyindex.com v2, pay-per-indexed (100 tokens/URL, refunded if not indexed in 7 days)
   rapid_url_indexer - rapidurlindexer.com, 1 credit/URL, credits refunded for URLs not indexed after 14 days
 
 Everything runs only when you click (or, if `indexer.auto_submit_new` is on, ~30 min after a link goes live).
@@ -21,6 +21,27 @@ UA = {"User-Agent": "BuzzScoutsEngine/1.0"}
 
 class IndexerError(Exception):
     pass
+
+
+def _request(label: str, method: str, url: str, headers: dict, body: dict | None) -> httpx.Response:
+    """HTTP call that retries brief provider outages (5xx / timeouts) 3x with backoff, then gives a readable error."""
+    import time
+
+    last = ""
+    for attempt in range(3):
+        if attempt:
+            time.sleep(3 * attempt)
+        try:
+            with httpx.Client(timeout=60, headers=headers) as c:
+                r = c.request(method, url, json=body)
+        except (httpx.ConnectError, httpx.ConnectTimeout) as e:  # request never sent: safe to retry
+            last = f"could not reach the service ({type(e).__name__})"
+            continue
+        if r.status_code < 500:
+            return r
+        last = f"server error {r.status_code}"
+    raise IndexerError(f"{label} is down or overloaded right now ({last}). The URLs stay "
+                       "pending, so just submit again later.")
 
 
 class Indexer:
@@ -45,27 +66,49 @@ class SpeedyIndex(Indexer):
     base = "https://api.speedyindex.com/v2"
 
     def _call(self, method: str, path: str, body: dict | None = None) -> dict:
-        with httpx.Client(timeout=60, headers={**UA, "Authorization": self.key}) as c:
-            r = c.request(method, self.base + path, json=body)
-        if r.status_code in (401, 403):
+        r = _request(self.label, method, self.base + path, {**UA, "Authorization": self.key}, body)
+        if r.status_code == 401:
             raise IndexerError("SpeedyIndex rejected the API key (Global settings).")
+        if r.status_code == 402:
+            raise IndexerError("SpeedyIndex: not enough tokens, top up your account.")
+        if r.status_code == 413:
+            raise IndexerError("SpeedyIndex: too many URLs in one batch (max 10,000).")
+        if r.status_code == 429:
+            raise IndexerError("SpeedyIndex rate limit hit (120 requests/min), try again in a minute.")
+        try:
+            d = r.json()
+        except ValueError:
+            r.raise_for_status()
+            raise IndexerError(f"SpeedyIndex returned an unreadable response (HTTP {r.status_code}).")
+        code, msg = d.get("code"), d.get("message") or ""
+        if code == 1:
+            raise IndexerError(f"SpeedyIndex: {msg or 'not enough tokens / not found'}.")
+        if code == 2:
+            raise IndexerError(f"SpeedyIndex rejected the request: {msg or 'validation error'}.")
+        if code == 3:
+            raise IndexerError(f"SpeedyIndex is rate limiting or overloaded ({msg or 'try again later'}).")
+        if code not in (0, None):
+            raise IndexerError(f"SpeedyIndex error {code}: {msg}")
         r.raise_for_status()
-        d = r.json()
-        if d.get("code") == 1:
-            raise IndexerError("SpeedyIndex: balance too low, top up your account.")
-        if d.get("code") == -2:
-            raise IndexerError("SpeedyIndex is overloaded right now, try again later.")
-        if d.get("code") not in (0, None):
-            raise IndexerError(f"SpeedyIndex error code {d.get('code')}")
         return d
 
     def submit(self, urls, title, cfg):
-        return self._call("POST", "/task/google/indexer/create", {"title": title[:100], "urls": urls})["task_id"]
+        # Standard Google indexing is currently disabled by SpeedyIndex; only Pay-per-Indexed works
+        # (100 tokens/URL, 100% refund for URLs not indexed after 7 days).
+        return self._call("POST", "/task/google/indexer/create",
+                          {"title": title[:100], "urls": urls, "pay_per_indexed": True})["task_id"]
 
     def status(self, task_id):
-        res = (self._call("POST", "/task/google/indexer/status", {"task_ids": [task_id]}).get("result") or [{}])[0]
-        return {"submitted": res.get("size", 0), "indexed": res.get("indexed_count", 0),
-                "done": bool(res.get("is_completed"))}
+        res = self._call("POST", "/task/google/indexer/status", {"task_id": task_id}).get("result") or {}
+        if isinstance(res, list):
+            res = res[0] if res else {}
+        out = {"submitted": res.get("size", 0), "indexed": res.get("indexed_count", 0),
+               "done": bool(res.get("is_completed"))}
+        if res.get("pay_per_indexed"):
+            out["done"] = res.get("status") == "completed"  # wait for the 7-day refund check
+            out["provider_status"] = (f"{res.get('status', '')}; charged {res.get('tokens_charged', 0)}, "
+                                      f"refunded {res.get('tokens_refunded', 0)} tokens")
+        return out
 
     def report(self, task_id):
         res = self._call("POST", "/task/google/indexer/fullreport", {"task_id": task_id}).get("result") or {}
@@ -74,7 +117,7 @@ class SpeedyIndex(Indexer):
 
     def balance(self):
         b = self._call("GET", "/account").get("balance") or {}
-        return f"{b.get('indexer', 0):,} indexer credits"
+        return f"{b.get('tokens', 0):,} tokens (indexing uses 100/URL, refunded if not indexed)"
 
 
 class RapidUrlIndexer(Indexer):
@@ -83,8 +126,8 @@ class RapidUrlIndexer(Indexer):
     base = "https://rapidurlindexer.com/wp-json/api/v1"
 
     def _call(self, method: str, path: str, body: dict | None = None) -> httpx.Response:
-        with httpx.Client(timeout=60, headers={**UA, "X-API-Key": self.key, "Accept": "application/json"}) as c:
-            r = c.request(method, self.base + path, json=body)
+        r = _request(self.label, method, self.base + path,
+                     {**UA, "X-API-Key": self.key, "Accept": "application/json"}, body)
         if r.status_code == 401:
             raise IndexerError("Rapid URL Indexer rejected the API key (Global settings).")
         if r.status_code == 403:

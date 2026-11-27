@@ -368,7 +368,7 @@ def test_types_hub_outreach_smoke(monkeypatch):
         assert not ok and "unsubscribed" in msg
         c.status = "new"
         ok, msg, _ = outreach.send_email(s, p, it)
-        assert not ok and ("Brevo" in msg or "postal" in msg)
+        assert not ok and ("Brevo" in msg or "postal" in msg or "paused" in msg)
     with TestClient(app) as cl:
         cl.post("/login", data={"email": "admin@test.com", "password": "pw"})
         cl.post("/projects", data={"name": "Aff", "domain": "aff.com", "type": "affiliate"})

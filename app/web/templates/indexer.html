@@ -11,7 +11,7 @@ Nothing runs until you click, unless "send new links by themselves" is on.</smal
 <label class="row" style="font-weight:600"><input type="checkbox" name="providers" value="{{ x.p.name }}" {{ 'checked' if x.on }} {{ '' if x.has_key or is_admin else 'disabled' }}>
 {{ x.p.label }}
 <span class="chip {{ 'win' if x.on and x.has_key else ('warn' if x.on else '') }}">{{ 'on' if x.on and x.has_key else ('needs API key' if x.on else ('ready' if x.has_key else 'not connected')) }}</span></label>
-<small>{{ {'speedyindex': 'Fast; per-URL report shows soon after crawling. Credits are not refunded.',
+<small>{{ {'speedyindex': 'Pay per indexed: 100 tokens per URL, fully refunded for every URL not indexed after 7 days.',
            'rapid_url_indexer': '1 credit per URL, refunded for every URL not indexed after 14 days. Report after ~4 days.'}[x.p.name] }}
 <a href="{{ x.p.signup }}" target="_blank" rel="noopener">Get a key &nearr;</a></small>
 {% if x.has_key %}<p><small>{{ x.pending }} backlink(s) not sent here yet{% if x.balance %} &middot; balance: <b>{{ x.balance }}</b>{% endif %}</small></p>{% endif %}

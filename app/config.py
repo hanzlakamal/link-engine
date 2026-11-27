@@ -39,13 +39,14 @@ class Settings(BaseSettings):
     rapid_indexer_api_key: str = ""  # backlink indexer (optional)
     brave_api_key: str = ""  # optional search provider for the Launch Kit (niche finder / parasite SERPs)
     require_2fa_for_admins: bool = False
+    email_paused: bool = True  # kill switch: no outreach email leaves the app while on
 
 
 # Editable from the UI (Global settings). DATABASE_URL / SECRET_KEY stay env-only (bootstrap).
 SECRET_KEYS = ("anthropic_api_key", "ahrefs_api_key", "dataforseo_login", "dataforseo_password", "admin_password",
                "brevo_api_key", "hunter_api_key", "brave_api_key", "speedyindex_api_key", "rapid_indexer_api_key")
 PLAIN_KEYS = ("app_name", "public_base_url", "model_default", "model_premium", "worker_poll_seconds", "job_max_attempts",
-              "require_2fa_for_admins")
+              "require_2fa_for_admins", "email_paused")
 _cache: dict = {"t": 0.0, "v": None}
 
 

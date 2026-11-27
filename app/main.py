@@ -1365,7 +1365,7 @@ async def app_settings_save(request: Request, db: Session = Depends(get_db)):
         elif (form.get(k) or "").strip():
             put(k, encrypt(form.get(k).strip()))
     for k in PLAIN_KEYS:
-        if k == "require_2fa_for_admins":
+        if k in ("require_2fa_for_admins", "email_paused"):
             put(k, "1" if form.get(k) else "0")
         elif k in form:
             put(k, str(form.get(k)).strip())

@@ -130,6 +130,8 @@ def send_email(s: Session, project: Project, item: ContentItem, test_to: str = "
         return False, "No contact on this email. Click 'Find contact' on the opportunity first.", ""
     if contact.status in ("unsubscribed", "bounced"):
         return False, f"Contact is {contact.status}; not sending.", ""
+    if st.email_paused and not test_to:
+        return False, "Email sending is paused (Global settings). Nothing was sent.", ""
     if not st.brevo_api_key or not snd.get("email"):
         return False, "Set Brevo API key (Global settings) and sender email (project Settings).", ""
     if not snd.get("postal_address"):
