@@ -48,7 +48,7 @@ def _title_from(url: str) -> str:
     return re.sub(r"[-_]+", " ", slug).strip().capitalize() or url
 
 
-def sync_pages(domain: str, limit: int = 2500) -> list[tuple[str, str, str]]:
+def sync_pages(domain: str, limit: int = 3000, max_products: int = 1500) -> list[tuple[str, str, str]]:
     """Read the site's sitemap(s) and classify every URL. Returns [(type, url, title)]."""
     from app.auth import assert_public_url
 
@@ -71,9 +71,11 @@ def sync_pages(domain: str, limit: int = 2500) -> list[tuple[str, str, str]]:
                 continue
             locs = [e.text.strip() for e in root.iter() if e.tag.endswith("loc") and e.text]
             if root.tag.endswith("sitemapindex"):
-                for loc in locs[:60]:
-                    if any(x in loc for x in ("author", "tag-sitemap", "post_tag", "image")):
-                        continue
+                # hubs first, then posts and pages, products last (they can number in the thousands)
+                rank = lambda u: (0 if any(x in u for x in ("product_cat", "category", "collection")) else
+                                  2 if "product" in u else 1)  # noqa: E731
+                children = sorted((u for u in locs[:60] if not any(x in u for x in ("author", "tag-sitemap", "post_tag", "image"))), key=rank)
+                for loc in children:
                     r = c.get(loc)
                     if r.status_code == 200:
                         queue.append((loc, r.text))
@@ -81,8 +83,11 @@ def sync_pages(domain: str, limit: int = 2500) -> list[tuple[str, str, str]]:
             for loc in locs:
                 if loc in seen or len(out) >= limit:
                     continue
+                t = _type_for(loc, src)
+                if t == "product" and sum(1 for x in out if x[0] == "product") >= max_products:
+                    continue
                 seen.add(loc)
-                out.append((_type_for(loc, src), loc, _title_from(loc)))
+                out.append((t, loc, _title_from(loc)))
     return out
 
 
