@@ -448,9 +448,14 @@ def _content_draft(s, project, payload):
         h.status = "approved"  # try again next tick
         raise
     ok = item.status != "failed"
-    pipeline.event(s, project.id, f"Content draft {'ready for review' if ok else 'FAILED the quality gate'}: {item.title[:70]}",
-                   "action" if ok else "warn")
-    return {"item": item.id, "passed": ok}
+    cs = content.settings(project)
+    auto = ok and cs.get("autopilot") and cs.get("delivery") in ("draft", "publish")
+    if auto:
+        item.status = "approved"
+        enqueue(s, "content_push", project.id, content_id=item.id)
+    pipeline.event(s, project.id, f"Content draft {'passed QA' if ok else 'FAILED the quality gate'}: {item.title[:70]}"
+                   + (f" · delivering ({cs['delivery']})" if auto else ""), "action" if ok else "warn")
+    return {"item": item.id, "passed": ok, "auto_delivery": bool(auto)}
 
 
 @job("content_push")
@@ -460,7 +465,7 @@ def _content_push(s, project, payload):
     item = s.get(ContentItem, payload["content_id"])
     if item is None or item.project_id != project.id or item.channel != "content":
         return {"skipped": True}
-    ok, msg = content.push_draft(s, item)
+    ok, msg = content.push_draft(s, item, live=payload.get("live"))
     item.status = "published" if ok else "pending_approval"
     item.data = {**(item.data or {}), "push": msg}
     pipeline.event(s, project.id, f"Content: {msg} · {item.title[:60]}", "win" if ok else "warn")

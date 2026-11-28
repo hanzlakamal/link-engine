@@ -1697,8 +1697,15 @@ def content_drafts(pid: int, request: Request, db: Session = Depends(get_db)):
 
 
 @app.get("/p/{pid}/content/knowledge", response_class=HTMLResponse)
-def content_knowledge(pid: int, request: Request, saved: int = 0, db: Session = Depends(get_db)):
-    return templates.TemplateResponse(request, "content.html", {**_content_ctx(db, pid, request, "knowledge"), "saved": saved})
+def content_knowledge(pid: int, request: Request, saved: int = 0, error: str = "", db: Session = Depends(get_db)):
+    from app.content import seo
+
+    ctx = _content_ctx(db, pid, request, "knowledge")
+    pages = seo.parse_pages(ctx["docs"]["linkmap"])
+    counts = {}
+    for pg in pages:
+        counts[pg["type"]] = counts.get(pg["type"], 0) + 1
+    return templates.TemplateResponse(request, "content.html", {**ctx, "saved": saved, "error": error, "page_counts": counts})
 
 
 @app.post("/p/{pid}/content/batch/pitch")
@@ -1737,9 +1744,11 @@ def content_item(pid: int, cid: int, request: Request, action: str = Form(...), 
     it = db.get(ContentItem, cid)
     if it is None or it.project_id != pid or it.channel != "content":
         raise HTTPException(404)
-    if action == "push" and it.status == "pending_approval":
+    if action in ("push", "publish") and it.status == "pending_approval":
         it.status = "approved"
-        enqueue(db, "content_push", pid, content_id=it.id)
+        enqueue(db, "content_push", pid, content_id=it.id, live=action == "publish")
+    elif action == "mark_done" and it.status == "pending_approval":
+        it.status = "published"  # manual delivery: you pasted it on the site yourself
     elif action == "rewrite":
         h = db.get(Headline, (it.data or {}).get("headline_id") or 0)
         if h is None:
@@ -1753,6 +1762,40 @@ def content_item(pid: int, cid: int, request: Request, action: str = Form(...), 
     db.add(Event(project_id=pid, user_id=me(request).id, message=f"Content draft {action}: {it.title[:80]}"))
     db.commit()
     return RedirectResponse(f"/p/{pid}/content/drafts", status_code=303)
+
+
+@app.post("/p/{pid}/content/knowledge/sync")
+def content_sync_pages(pid: int, request: Request, db: Session = Depends(get_db)):
+    """Read the site's sitemap into the link map (products, collections, categories, posts, pages)."""
+    from app import content
+    from app.content import seo
+
+    if not authz.at_least(me(request), "manager"):
+        raise HTTPException(403)
+    p = _project(db, pid)
+    try:
+        pages = seo.sync_pages(p.domain)
+    except Exception as e:  # noqa: BLE001
+        return RedirectResponse(f"/p/{pid}/content/knowledge?error={str(e)[:120]}", status_code=303)
+    content.save_doc(db, pid, "linkmap", seo.linkmap_text(content.docs(db, pid)["linkmap"], pages))
+    counts = {}
+    for t, _u, _ti in pages:
+        counts[t] = counts.get(t, 0) + 1
+    db.add(Event(project_id=pid, user_id=me(request).id, message="Content: synced pages from sitemap " + str(counts)))
+    db.commit()
+    return RedirectResponse(f"/p/{pid}/content/knowledge?saved=1", status_code=303)
+
+
+@app.get("/p/{pid}/content/items/{cid}.html", response_class=PlainTextResponse)
+def content_item_html(pid: int, cid: int, download: int = 0, db: Session = Depends(get_db)):
+    """Manual delivery: the finished post as HTML (copy/paste into the client's editor)."""
+    from app import content
+
+    it = db.get(ContentItem, cid)
+    if it is None or it.project_id != pid or it.channel != "content":
+        raise HTTPException(404)
+    headers = {"Content-Disposition": f'attachment; filename="{(it.data or {}).get("slug") or cid}.html"'} if download else {}
+    return PlainTextResponse(content.html_for(it), headers=headers)
 
 
 @app.post("/p/{pid}/content/knowledge/save")
@@ -1775,6 +1818,15 @@ async def content_knowledge_save(pid: int, request: Request, db: Session = Depen
             "word_count": {"min": num("wc_min", 1300, 300, 6000), "max": num("wc_max", 1800, 400, 8000)},
             "banned_phrases": [x.strip() for x in str(form.get("banned_phrases") or "").splitlines() if x.strip()],
             "author": str(form.get("author") or "").strip()[:80], "blog_handle": str(form.get("blog_handle") or "").strip()[:80],
+            "delivery": form.get("delivery") if form.get("delivery") in ("manual", "draft", "publish") else "draft",
+            "goal": form.get("goal") if form.get("goal") in ("linkable_assets", "rankings", "mixed") else "linkable_assets",
+            "max_outbound": num("max_outbound", 3, 0, 10),
+            "internal_links": {
+                "enabled": bool(form.get("il_enabled")), "per_1000": [num("il_lo", 3, 0, 20), max(num("il_lo", 3, 0, 20), num("il_hi", 6, 1, 30))],
+                "product_share": num("il_share", 30, 0, 100), "max_per_page_30d": num("il_budget", 3, 1, 50),
+                "anchor_mix": {"descriptive": num("am_desc", 55, 0, 100), "partial": num("am_part", 25, 0, 100),
+                               "exact": num("am_exact", 5, 0, 100), "branded": num("am_brand", 15, 0, 100)},
+                "money_in_first_paragraph": bool(form.get("il_intro")), "min": 3, "max": 6},
         })
         p.settings = {**(p.settings or {}), "content": cur}
     db.add(Event(project_id=pid, user_id=me(request).id, message="Content knowledge / settings saved"))

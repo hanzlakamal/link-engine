@@ -32,11 +32,19 @@ DOC_HELP = {
     "rejected": "Why headlines were rejected. Read before every new batch (filled automatically).",
 }
 DEFAULTS = {
-    "autopilot": False,  # True = batches are pitched and approved headlines drafted by themselves
-    "cadence": {"count": 2, "per": "week"},
-    "word_count": {"min": 1300, "max": 1800},
+    "autopilot": False,  # True = batches are pitched and approved headlines drafted (and delivered) by themselves
+    # How finished posts reach the site: manual = copy HTML yourself; draft = unpublished draft on the site;
+    # publish = published automatically after passing QA (only for sites you own / fully trust).
+    "delivery": "draft",
+    # What the content is for. linkable_assets = few, genuinely valuable pieces people cite and link to.
+    "goal": "linkable_assets",  # linkable_assets | rankings | mixed
+    "cadence": {"count": 1, "per": "week"},  # quality over quantity
+    "word_count": {"min": 1300, "max": 2200},
     "headlines": {"overpitch": 3},
-    "internal_links": {"min": 3, "max": 6},
+    "max_outbound": 3,  # links to trusted outside sources (studies, official data); more reads as a link farm
+    "internal_links": {"enabled": True, "per_1000": [3, 6], "product_share": 30, "max_per_page_30d": 3,
+                       "anchor_mix": {"descriptive": 55, "partial": 25, "exact": 5, "branded": 15},
+                       "money_in_first_paragraph": False, "min": 3, "max": 6},
     "images": {"min": 3, "max": 10},
     "banned_phrases": [],
     "author": "",
@@ -52,6 +60,27 @@ def settings(project: Project) -> dict:
         else:
             out[k] = v
     return out
+
+
+GOALS = {
+    "linkable_assets": (
+        "GOAL: linkable assets, quality over quantity. Every pitch must be something other sites would cite or link to: "
+        "original data or a mini-study from the client's own evidence, a definitive guide that beats page one, a free "
+        "tool / template / checklist, an honest tested comparison, or expert insight only this business can give. "
+        "No thin listicles, no rewrites of what already ranks. For each pitch, name the asset type and WHO would link "
+        "to it (types of sites / journalists / communities) and why."),
+    "rankings": ("GOAL: rankings and buyers. Pitch posts that win specific commercial and informational queries from "
+                 "keywords.md where page one has a real gap, with clear paths to the products."),
+    "mixed": ("GOAL: mix. Roughly one linkable asset (original data, definitive guide, tool, tested comparison) for every "
+              "two ranking posts. Label each pitch's asset type and who would link to it."),
+}
+DRAFT_GOALS = {
+    "linkable_assets": ("This is a LINKABLE ASSET. Make it the best page on the internet for this topic: original angle, "
+                        "concrete numbers and examples from evidence.md, clear structure people can quote (definitions, "
+                        "tables, steps, a summary box), cite trusted outside sources where facts need support. Earn the link."),
+    "rankings": "Write to rank and convert: answer the query fast, then go deeper than page one, with clear product paths.",
+    "mixed": "Follow the headline spec's asset type: linkable asset pieces must be citable; ranking pieces must answer fast.",
+}
 
 
 def skill(name: str) -> str:
@@ -113,6 +142,21 @@ class Client:
             out.append(row)
         return out
 
+    def pages(self) -> list[dict]:
+        from app.content import seo
+
+        return seo.parse_pages(self._docs["linkmap"])
+
+    def recent_links(self) -> list[tuple[str, str, dt.datetime]]:
+        """(url, anchor, when) for internal links placed by earlier posts (90 days): link budgets and anchor reuse."""
+        cut = utcnow() - dt.timedelta(days=90)
+        out = []
+        for it in self.s.scalars(select(ContentItem).where(ContentItem.project_id == self.project.id, ContentItem.channel == "content",
+                                                           ContentItem.created_at >= cut, ContentItem.status != "rejected")):
+            for link in (it.data or {}).get("links", []):
+                out.append((link.get("url", ""), link.get("anchor", ""), it.created_at))
+        return out
+
     def recent_drafts(self) -> list[tuple[str, str]]:
         q = (select(ContentItem).where(ContentItem.project_id == self.project.id, ContentItem.channel == "content")
              .order_by(ContentItem.created_at.desc()).limit(6))
@@ -138,7 +182,7 @@ def due_count(s: Session, project: Project, today: dt.date | None = None) -> int
 HEADLINE_FIELDS = {"headlines": {"title": "str", "type": "str", "refresh_url": "str", "primary_keyword": "str", "volume": "str",
                                  "difficulty": "str", "position": "str", "cluster": "str", "intent": "str", "angle": "str",
                                  "why_it_wins": "str", "evidence": "str", "internal_links": "list", "words": "str",
-                                 "confidence": "str"}}
+                                 "confidence": "str", "asset_type": "str", "who_links": "str"}}
 
 
 def pitch_headlines(s: Session, project: Project) -> list[Headline]:
@@ -153,7 +197,8 @@ def pitch_headlines(s: Session, project: Project) -> list[Headline]:
     rejected = [f"- {h.title}: {h.reason}" for h in s.scalars(select(Headline).where(Headline.project_id == project.id,
                                                                                      Headline.status == "rejected")
                                                                .order_by(Headline.updated_at.desc()).limit(40))]
-    prompt = (f"Client: {project.name} ({project.domain}). Pitch exactly {n} headlines for this window "
+    prompt = (GOALS.get(cl.cfg.get("goal"), GOALS["linkable_assets"]) + "\n\n"
+              f"Client: {project.name} ({project.domain}). Pitch exactly {n} headlines for this window "
               f"(quota {cl.cfg['cadence']['count']} per {cl.cfg['cadence']['per']}).\n\n"
               f"## keywords.md\n{d['keywords'][:12000]}\n\n## brand.md\n{d['brand'][:4000]}\n\n## evidence.md\n{d['evidence'][:6000]}\n\n"
               f"## linkmap.md (only these URLs may be suggested as internal links)\n{d['linkmap'][:8000]}\n\n"
@@ -209,11 +254,22 @@ def write_draft(s: Session, h: Headline) -> ContentItem:
     from app import ai
     from app.content import qa
 
+    from app.content import seo
+
     project = s.get(Project, h.project_id)
     cl = Client(s, project)
     d = cl._docs
     wc = cl.cfg["word_count"]
-    base = (f"Client: {project.name} ({project.domain}). Write the draft for this approved headline.\n\n"
+    target_words = (int(wc["min"]) + int(wc["max"])) // 2
+    lo, hi = seo.link_range(cl.cfg, target_words)
+    cl.cfg["internal_links"]["min"], cl.cfg["internal_links"]["max"] = lo, hi  # the ported QA gate reads these
+    pages, recent = cl.pages(), cl.recent_links()
+    topic = " ".join(str((h.data or {}).get(k, "")) for k in ("primary_keyword", "cluster", "angle")) + " " + h.title
+    plan = seo.plan_links(cl.cfg, pages, topic, target_words, recent, exclude=(h.data or {}).get("refresh_url", ""))
+    base = (DRAFT_GOALS.get(cl.cfg.get("goal"), DRAFT_GOALS["linkable_assets"]) + "\n\n"
+            + seo.plan_prompt(plan, cl.cfg, target_words) + "\n\n"
+            f"Outbound links to trusted outside sources: at most {cl.cfg.get('max_outbound', 3)}, only where a fact needs support.\n\n"
+            f"Client: {project.name} ({project.domain}). Write the draft for this approved headline.\n\n"
             f"## Approved headline spec\n{json.dumps({'title': h.title, **(h.data or {})}, indent=1)}\n\n"
             f"Word count: {wc['min']}-{wc['max']}. Author: {cl.cfg.get('author') or project.name}.\n"
             f"Banned phrases: {', '.join(cl.cfg.get('banned_phrases') or []) or 'none'}\n\n"
@@ -223,21 +279,30 @@ def write_draft(s: Session, h: Headline) -> ContentItem:
             "Return ONLY the finished markdown file: the frontmatter block, then '# H1', then the body. No commentary.")
     md = ai.complete(base, system=skill("draft-writer"), premium=True, max_tokens=16000).strip()
     md = re.sub(r"^```(?:markdown)?\s*\n|\n```\s*$", "", md)
-    meta, _ = parse_front(md)
-    findings = qa.run(md, cl, meta)
+    def gate(md: str):
+        meta, body = parse_front(md)
+        found = qa.run(md, cl, meta)
+        words = qa.word_count(body)
+        found += [qa.Finding(lv, code, msg) for lv, code, msg in seo.check(md, cl.cfg, pages, recent, words, project.domain)]
+        return meta, found
+
+    meta, findings = gate(md)
     if qa.blocked(findings):
         fails = "\n".join(f"- {f.code}: {f.message}" for f in findings if f.level == "fail")
         md = ai.complete(base + f"\n\n## Your previous draft failed the quality gate\n{fails}\n\n## Previous draft\n{md}\n\n"
                          "Fix every failure and return the full corrected markdown file only.",
                          system=skill("draft-writer"), premium=True, max_tokens=16000).strip()
         md = re.sub(r"^```(?:markdown)?\s*\n|\n```\s*$", "", md)
-        meta, _ = parse_front(md)
-        findings = qa.run(md, cl, meta)
+        meta, findings = gate(md)
     failed = qa.blocked(findings)
+    host = project.domain.lower().removeprefix("www.")
+    placed = [{"url": u, "anchor": a} for a, u in seo.links_in(md) if u.startswith("/") or host in u.lower()]
     item = ContentItem(project_id=project.id, channel="content", content_type="article", title=meta.get("title") or h.title,
                        body="", status="failed" if failed else "pending_approval",
                        data={"markdown": md, "meta": meta, "slug": meta.get("slug", ""), "primary_kw": meta.get("primary_kw", ""),
-                             "angle": (h.data or {}).get("angle", ""), "headline_id": h.id,
+                             "angle": (h.data or {}).get("angle", ""), "headline_id": h.id, "links": placed,
+                             "link_plan": [{k: p[k] for k in ("url", "type", "role", "anchor_style")} for p in plan],
+                             "asset_type": (h.data or {}).get("asset_type", ""), "who_links": (h.data or {}).get("who_links", ""),
                              "qa": [{"level": f.level, "code": f.code, "message": f.message} for f in findings]})
     s.add(item)
     s.flush()
@@ -252,8 +317,15 @@ def to_html(markdown_body: str) -> str:
     return md_lib.markdown(markdown_body, extensions=["tables", "sane_lists"])
 
 
-def push_draft(s: Session, item: ContentItem) -> tuple[bool, str]:
-    """Create the article on the client's Shopify / WordPress blog as an unpublished draft."""
+def html_for(item: ContentItem) -> str:
+    """Finished post as HTML (title as H1), for manual delivery: copy/paste or download."""
+    meta, body = parse_front((item.data or {}).get("markdown", ""))
+    return to_html(body)
+
+
+def push_draft(s: Session, item: ContentItem, live: bool | None = None) -> tuple[bool, str]:
+    """Create the article on the client's Shopify / WordPress blog: unpublished draft, or published when the client's
+    delivery mode is 'publish' (live=None reads it from settings)."""
     import httpx
 
     from app.auth import assert_public_url
@@ -262,6 +334,8 @@ def push_draft(s: Session, item: ContentItem) -> tuple[bool, str]:
 
     project = s.get(Project, item.project_id)
     cfg = settings(project)
+    if live is None:
+        live = cfg.get("delivery") == "publish"
     acct = s.scalar(select(PlatformAccount).where(PlatformAccount.project_id == project.id,
                                                   PlatformAccount.platform.in_(("shopify_hub", "wordpress_hub")),
                                                   PlatformAccount.active.is_(True)))
@@ -288,7 +362,7 @@ def push_draft(s: Session, item: ContentItem) -> tuple[bool, str]:
                 return False, f"Shopify blogs {blogs.status_code}: {blogs.text[:160]}"
             want = cfg.get("blog_handle") or pub.get("shopify_blog_handle")
             blog = next((b for b in blogs.json()["blogs"] if b["handle"] == want), blogs.json()["blogs"][0])
-            art = {"title": item.title, "body_html": html, "published": False, "author": cfg.get("author") or project.name,
+            art = {"title": item.title, "body_html": html, "published": bool(live), "author": cfg.get("author") or project.name,
                    "tags": ", ".join(meta.get("tags") or []) if isinstance(meta.get("tags"), list) else meta.get("tags", ""),
                    "summary_html": f"<p>{meta.get('excerpt', '')}</p>" if meta.get("excerpt") else None,
                    "handle": meta.get("slug") or None,
@@ -303,15 +377,33 @@ def push_draft(s: Session, item: ContentItem) -> tuple[bool, str]:
             if r.status_code >= 300:
                 return False, f"Shopify {r.status_code}: {r.text[:200]}"
             a = r.json()["article"]
-            item.published_url = f"{site}/admin/articles/{a['id']}"
-            return True, f"Draft created on Shopify ({blog['handle']})"
+            public = (acct.data or {}).get("public_url", "").rstrip("/") or f"https://{project.domain}"
+            item.published_url = f"{public}/blogs/{blog['handle']}/{a['handle']}" if live else f"{site}/admin/articles/{a['id']}"
+            _after_push(s, project, item, live)
+            return True, f"{'Published' if live else 'Draft created'} on Shopify ({blog['handle']})"
         auth = (creds.get("username", ""), creds.get("password", ""))
         r = c.post(f"{site}/wp-json/wp/v2/posts", auth=auth, json={
-            "title": item.title, "content": html, "status": "draft", "slug": meta.get("slug") or "", "excerpt": meta.get("excerpt", "")})
+            "title": item.title, "content": html, "status": "publish" if live else "draft", "slug": meta.get("slug") or "",
+            "excerpt": meta.get("excerpt", "")})
         if r.status_code >= 300:
             return False, f"WordPress {r.status_code}: {r.text[:200]}"
         item.published_url = r.json().get("link", "")
-        return True, "Draft created on WordPress"
+        _after_push(s, project, item, live)
+        return True, f"{'Published' if live else 'Draft created'} on WordPress"
+
+
+def _after_push(s: Session, project: Project, item: ContentItem, live: bool) -> None:
+    """A published post joins the link map (future posts can link to it) and gets link-back suggestions."""
+    from app.content import seo
+
+    d = docs(s, project.id)
+    pages = seo.parse_pages(d["linkmap"])
+    topic = item.title + " " + (item.data or {}).get("primary_kw", "")
+    backs = seo.link_backs(pages, topic, item.published_url)
+    item.data = {**(item.data or {}), "link_backs": [{"url": p["url"], "title": p["title"]} for p in backs], "live": bool(live)}
+    if live and item.published_url and item.published_url not in d["linkmap"]:
+        top, sep, rest = d["linkmap"].partition(seo.SYNC_MARK)
+        save_doc(s, project.id, "linkmap", f"{top.rstrip()}\npost | {item.published_url} | {item.title}\n\n{sep}{rest}".strip() + "\n")
 
 
 # ------------------------------------------------------------------ autopilot tick (worker, every few minutes)

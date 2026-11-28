@@ -51,12 +51,23 @@ pre.md{white-space:pre-wrap;max-height:420px;overflow:auto;background:var(--chip
 {% elif view == 'drafts' %}
 {% for it in items if it.status != 'rejected' %}<div class="hl">
 <div class="row"><h4 style="margin:0">{{ it.title }}</h4><span style="flex:1"></span>
-<span class="chip {{ 'win' if it.status=='published' else ('warn' if it.status=='failed' else '') }}">{{ {'pending_approval':'passed QA · review','failed':'failed QA','approved':'pushing…','published':'draft on site'}.get(it.status, it.status) }}</span></div>
+<span class="chip {{ 'win' if it.status=='published' else ('warn' if it.status=='failed' else '') }}">{{ {'pending_approval':'passed QA · review','failed':'failed QA','approved':'delivering…'}.get(it.status) or (('live on site' if it.data.live else ('posted' if cs.delivery == 'manual' else 'draft on site')) if it.status == 'published' else it.status) }}</span></div>
 <div class="meta">{{ it.data.meta.primary_kw if it.data.meta }} · {{ it.created_at.strftime('%b %d') }}{% if it.published_url %} · <a href="{{ it.published_url }}" target="_blank" rel="noopener">open on site ↗</a>{% endif %}{% if it.data.push %} · {{ it.data.push }}{% endif %}</div>
 {% for f in it.data.qa or [] %}<div class="meta qa-{{ f.level }}">{{ f.level }} · {{ f.code }}: {{ f.message }}</div>{% endfor %}
+{% if it.data.asset_type %}<div class="meta"><b>Asset:</b> {{ it.data.asset_type }}{% if it.data.who_links %} · <b>who would link:</b> {{ it.data.who_links }}{% endif %}</div>{% endif %}
+{% if it.data.links %}<div class="meta"><b>Internal links ({{ it.data.links|length }}):</b> {% for l in it.data.links %}<span class="chip" title="{{ l.url }}">{{ l.anchor }}</span> {% endfor %}</div>{% endif %}
+{% if it.data.link_backs %}<div class="meta"><b>Add a link to this post from:</b> {% for b in it.data.link_backs %}<a href="{{ b.url }}" target="_blank" rel="noopener">{{ b.title }}</a>{{ ', ' if not loop.last }}{% endfor %}</div>{% endif %}
 <details><summary>Read the draft</summary><pre class="md">{{ it.data.markdown }}</pre></details>
 <div class="row" style="margin-top:8px">
-{% if it.status == 'pending_approval' %}<form method="post" action="/p/{{ p.id }}/content/items/{{ it.id }}" class="inline"><input type="hidden" name="action" value="push"><button class="primary" title="Creates an unpublished draft on the client's blog">Push to site as draft</button></form>{% endif %}
+{% if it.status == 'pending_approval' %}
+{% if cs.delivery == 'manual' %}
+<a class="btn" href="/p/{{ p.id }}/content/items/{{ it.id }}.html" target="_blank" rel="noopener">View HTML</a>
+<a class="btn" href="/p/{{ p.id }}/content/items/{{ it.id }}.html?download=1">Download HTML</a>
+<form method="post" action="/p/{{ p.id }}/content/items/{{ it.id }}" class="inline"><input type="hidden" name="action" value="mark_done"><button class="primary">I posted it</button></form>
+{% else %}
+<form method="post" action="/p/{{ p.id }}/content/items/{{ it.id }}" class="inline"><input type="hidden" name="action" value="push"><button class="{{ 'primary' if cs.delivery == 'draft' }}" title="Unpublished draft on the site">Push as draft</button></form>
+<form method="post" action="/p/{{ p.id }}/content/items/{{ it.id }}" class="inline"><input type="hidden" name="action" value="publish"><button class="{{ 'primary' if cs.delivery == 'publish' }}" title="Goes live on the site">Publish now</button></form>
+{% endif %}{% endif %}
 {% if it.status in ('pending_approval','failed') %}
 <form method="post" action="/p/{{ p.id }}/content/items/{{ it.id }}" class="inline"><input type="hidden" name="action" value="rewrite"><button>Rewrite</button></form>
 <form method="post" action="/p/{{ p.id }}/content/items/{{ it.id }}" class="inline"><input type="hidden" name="action" value="discard"><button>Discard</button></form>{% endif %}
@@ -65,8 +76,32 @@ pre.md{white-space:pre-wrap;max-height:420px;overflow:auto;background:var(--chip
 
 {% elif view == 'knowledge' %}
 {% if saved %}<div class="banner" style="border-color:var(--win)">Saved.</div>{% endif %}
+{% if error %}<div class="banner" style="border-color:var(--bad)">{{ error }}</div>{% endif %}
+<div class="card" style="margin-bottom:16px"><div class="row"><h3 style="margin:0">Site pages</h3>
+<span class="muted">{% for t, n in page_counts.items() %}<span class="chip">{{ t }}: {{ n }}</span> {% else %}none yet{% endfor %}</span>
+<span style="flex:1"></span>
+{% if can_edit %}<form method="post" action="/p/{{ p.id }}/content/knowledge/sync" class="inline"><button class="primary" title="Reads {{ p.domain }}'s sitemap into the link map; your hand-written lines at the top are kept">Sync pages from site</button></form>{% endif %}</div>
+<p class="muted" style="margin:6px 0 0">The link map below is what posts may link to. Mark hub pages as <code>pillar</code> and priority pages with <code>!</code> at the start of the line.</p></div>
 <form method="post" action="/p/{{ p.id }}/content/knowledge/save">
-<div class="card" style="margin-bottom:16px"><h3>Schedule &amp; rules</h3><input type="hidden" name="settings" value="1">
+<div class="card" style="margin-bottom:16px"><h3>Strategy &amp; delivery</h3><input type="hidden" name="settings" value="1">
+<p class="row"><label>Goal <select name="goal">
+{% for v, l in [('linkable_assets','Linkable assets: few, genuinely valuable pieces people cite (recommended)'),('rankings','Rankings: posts that win specific searches'),('mixed','Mixed: 1 asset per 2 ranking posts')] %}<option value="{{ v }}" {{ 'selected' if cs.goal == v }}>{{ l }}</option>{% endfor %}</select></label></p>
+<p class="row"><label>Delivery <select name="delivery">
+{% for v, l in [('manual','Manual: I copy the HTML to the site'),('draft','Draft on site: unpublished, a human publishes'),('publish','Publish automatically after QA (own sites)')] %}<option value="{{ v }}" {{ 'selected' if cs.delivery == v }}>{{ l }}</option>{% endfor %}</select></label></p>
+</div>
+<div class="card" style="margin-bottom:16px"><h3>Internal linking</h3>
+<p><label><input type="checkbox" name="il_enabled" {{ 'checked' if cs.internal_links.enabled }}> <b>Use internal links</b></label></p>
+<p class="row"><label>Links per 1,000 words <input type="number" name="il_lo" value="{{ cs.internal_links.per_1000[0] }}" style="width:70px"> to <input type="number" name="il_hi" value="{{ cs.internal_links.per_1000[1] }}" style="width:70px"></label>
+<label>Share to products/collections <input type="number" name="il_share" value="{{ cs.internal_links.product_share }}" style="width:70px">%</label>
+<label>Max new links to one page per 30 days <input type="number" name="il_budget" value="{{ cs.internal_links.max_per_page_30d }}" style="width:70px"></label></p>
+<p class="row">Anchor mix %: <label>descriptive <input type="number" name="am_desc" value="{{ cs.internal_links.anchor_mix.descriptive }}" style="width:65px"></label>
+<label>partial <input type="number" name="am_part" value="{{ cs.internal_links.anchor_mix.partial }}" style="width:65px"></label>
+<label>exact <input type="number" name="am_exact" value="{{ cs.internal_links.anchor_mix.exact }}" style="width:65px"></label>
+<label>branded <input type="number" name="am_brand" value="{{ cs.internal_links.anchor_mix.branded }}" style="width:65px"></label></p>
+<p class="row"><label><input type="checkbox" name="il_intro" {{ 'checked' if cs.internal_links.money_in_first_paragraph }}> Allow product links in the first paragraph</label>
+<label>Max outbound links <input type="number" name="max_outbound" value="{{ cs.max_outbound }}" style="width:65px"></label></p>
+</div>
+<div class="card" style="margin-bottom:16px"><h3>Schedule &amp; rules</h3>
 <p><label><input type="checkbox" name="autopilot" {{ 'checked' if cs.autopilot }}> <b>Autopilot</b>: pitch headlines when a batch is due and write approved ones by itself (you still approve headlines and push drafts)</label></p>
 <p class="row"><label>Posts <input type="number" name="count" value="{{ cs.cadence.count }}" min="1" max="30" style="width:70px"></label>
 <label>per <select name="per"><option {{ 'selected' if cs.cadence.per=='week' }}>week</option><option {{ 'selected' if cs.cadence.per=='month' }}>month</option></select></label>

@@ -1008,7 +1008,8 @@ def test_content_section_loop(monkeypatch):
         assert "Keywords doc is empty" in cl.get(f"/p/{pid}").text
         r = cl.post(f"/p/{pid}/content/knowledge/save", follow_redirects=False, data={"doc_keywords": "powered speakers | 900 | 12", "doc_linkmap": "\n".join(links),
                                                      "doc_brand": "Plain, practical.", "settings": "1", "count": "2", "per": "week",
-                                                     "wc_min": "100", "wc_max": "2000", "autopilot": "on"})
+                                                     "wc_min": "100", "wc_max": "2000", "autopilot": "on", "il_enabled": "on",
+                                                     "il_lo": "3", "il_hi": "6", "il_share": "30", "il_budget": "3", "delivery": "manual"})
         assert r.status_code == 303, (r.status_code, r.text[:300])
         with session_scope() as s:
             p = s.get(Project, pid)
@@ -1034,5 +1035,49 @@ def test_content_section_loop(monkeypatch):
             html = content.to_html(content.parse_front(item.data["markdown"])[1])
             assert "<h2>Weight</h2>" in html
         drafts = cl.get(f"/p/{pid}/content/drafts").text
-        assert "Best powered speakers" in drafts and "Push to site as draft" in drafts
+        assert "Best powered speakers" in drafts and "Download HTML" in drafts  # manual delivery
+        with session_scope() as s:
+            cid = s.scalar(select(ContentItem.id).where(ContentItem.project_id == pid, ContentItem.channel == "content"))
+        html = cl.get(f"/p/{pid}/content/items/{cid}.html").text
+        assert "<h2>Weight</h2>" in html and "---" not in html
         assert "Best powered speakers" not in cl.get(f"/p/{pid}/queue").text  # not in the Links publishing queue
+
+
+
+def test_content_seo_rules():
+    """Internal linking brain: page types, plan (hub, product share, budget, anchors), checks, link-backs."""
+    import datetime as dt
+
+    from app import content
+    from app.content import seo
+
+    cfg = content.settings(Project(name="S", domain="shop.com", settings={}))
+    assert cfg["goal"] == "linkable_assets" and cfg["delivery"] == "draft" and cfg["cadence"]["count"] == 1
+    assert seo._type_for("https://shop.com/product/funny-cat-tee/", "product-sitemap.xml") == "product"
+    assert seo._type_for("https://shop.com/product-category/cat-shirts/", "product_cat-sitemap.xml") == "category"
+    assert seo._type_for("https://shop.com/collections/cats") == "collection"
+    lm = seo.linkmap_text("! pillar | https://shop.com/cat-gifts-guide/ | Cat gifts guide\n", [
+        ("product", "https://shop.com/product/funny-cat-tee/", "Funny cat tee"),
+        ("product", "https://shop.com/product/cat-mom-shirt/", "Cat mom shirt"),
+        ("category", "https://shop.com/product-category/cat-shirts/", "Cat shirts"),
+        ("post", "https://shop.com/how-to-wash-graphic-tees/", "How to wash graphic tees"),
+        ("post", "https://shop.com/cat-lover-gift-ideas/", "Cat lover gift ideas"),
+        ("product", "https://shop.com/product/dog-dad-tee/", "Dog dad tee")])
+    assert "Cat gifts guide" in seo.linkmap_text(lm, []) and seo.SYNC_MARK in lm  # manual top kept on re-sync
+    pages = seo.parse_pages(lm)
+    assert pages[0]["type"] == "pillar" and pages[0]["priority"]
+    plan = seo.plan_links(cfg, pages, "best cat shirts gift for cat lovers", 1500, [])
+    assert seo.link_range(cfg, 1500) == (4, 9)
+    assert plan[0]["type"] in seo.HUBS and any(p["type"] == "product" for p in plan)
+    assert all("anchor_style" in p for p in plan) and len({p["url"] for p in plan}) == len(plan)
+    now = dt.datetime.now(dt.timezone.utc)
+    busy = [("https://shop.com/product/funny-cat-tee/", "funny cat tee", now)] * 3
+    assert all(p["url"] != "https://shop.com/product/funny-cat-tee/" for p in seo.plan_links(cfg, pages, "funny cat tee", 1500, busy))
+    md = ("---\ntitle: x\n---\n\n# X\n\nIntro with [a tee](https://shop.com/product/funny-cat-tee/).\n\n"
+          "Body [guide](https://shop.com/cat-gifts-guide/) and [guide again](https://shop.com/cat-gifts-guide/).\n")
+    codes = {c for _lv, c, _m in seo.check(md, cfg, pages, busy, 300, "shop.com")}  # 3 links in 300 words = too dense
+    assert {"link_density", "same_page_twice", "money_link_intro", "page_over_budget"} <= codes, codes
+    off = {**cfg, "internal_links": {**cfg["internal_links"], "enabled": False}}
+    assert [c for _lv, c, _m in seo.check(md, off, pages, [], 1000, "shop.com")] == ["links_not_wanted"]
+    backs = seo.link_backs(pages, "cat lover gift shirts", "https://shop.com/new-post/")
+    assert backs and backs[0]["url"] == "https://shop.com/cat-lover-gift-ideas/"
