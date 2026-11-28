@@ -13,3 +13,4 @@ python-multipart>=0.0.9
 beautifulsoup4>=4.12
 pytest>=8
 segno>=1.6
+markdown>=3.5

@@ -424,6 +424,49 @@ def _check_inbox(s, project, payload):
     return {"replies": replies, "pr_requests": prs}
 
 
+# ---------------------------------------------------------------- content section (app/content)
+@job("content_headlines")
+def _content_headlines(s, project, payload):
+    from app import content
+
+    made = content.pitch_headlines(s, project)
+    pipeline.event(s, project.id, f"Content: {len(made)} headlines pitched. Approve or reject them (Content > This week).", "action")
+    return {"pitched": len(made)}
+
+
+@job("content_draft")
+def _content_draft(s, project, payload):
+    from app import content
+    from app.models import Headline
+
+    h = s.get(Headline, payload["headline_id"])
+    if h is None or h.project_id != project.id:
+        return {"skipped": True}
+    try:
+        item = content.write_draft(s, h)
+    except Exception:
+        h.status = "approved"  # try again next tick
+        raise
+    ok = item.status != "failed"
+    pipeline.event(s, project.id, f"Content draft {'ready for review' if ok else 'FAILED the quality gate'}: {item.title[:70]}",
+                   "action" if ok else "warn")
+    return {"item": item.id, "passed": ok}
+
+
+@job("content_push")
+def _content_push(s, project, payload):
+    from app import content
+
+    item = s.get(ContentItem, payload["content_id"])
+    if item is None or item.project_id != project.id or item.channel != "content":
+        return {"skipped": True}
+    ok, msg = content.push_draft(s, item)
+    item.status = "published" if ok else "pending_approval"
+    item.data = {**(item.data or {}), "push": msg}
+    pipeline.event(s, project.id, f"Content: {msg} · {item.title[:60]}", "win" if ok else "warn")
+    return {"ok": ok, "message": msg}
+
+
 @job("check_links")
 def _check_links(s, project, payload):
     """Link monitor: is each earned link still there, and is it dofollow?"""
@@ -627,7 +670,18 @@ def main() -> None:
     load_plugins()
     init_db()
     log.info("worker started; handlers=%s", sorted(HANDLERS))
+    last_tick = 0.0
     while True:
+        if time.monotonic() - last_tick > 300:  # every 5 min: content autopilot (due batches, approved headlines)
+            last_tick = time.monotonic()
+            try:
+                from app import content
+
+                with SessionLocal() as s:
+                    if content.tick(s, enqueue):
+                        s.commit()
+            except Exception:  # noqa: BLE001
+                log.exception("content tick failed")
         if not run_one():
             time.sleep(get_settings().worker_poll_seconds)
 

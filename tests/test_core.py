@@ -951,7 +951,7 @@ def test_sections_nav_progress_and_split():
         with session_scope() as s:
             assert s.get(Project, pid).settings["platform"] == {"modules": ["links", "content"], "focus": "content", "show_parked": False}
         page = cl.get(f"/p/{pid}").text
-        assert "Editorial links" not in page and "Content Agent moves in here" in page
+        assert "Editorial links" not in page and "Keywords doc is empty" in page  # Content section is live (Phase 4)
         assert cl.get("/").status_code == 200
 
 
@@ -979,3 +979,60 @@ def test_outbound_section_reads_app_promoter(monkeypatch):
         monkeypatch.setattr(modules, "outbound_summary", lambda: summary)
         page = cl.get(f"/p/{pid}").text
         assert "Installs" in page and "Autopilot is off" in page and "7.7% bounced" in page
+
+
+def test_content_section_loop(monkeypatch):
+    """Phase 4: knowledge -> pitch -> approve/reject -> draft -> QA gate -> drafts page; rejects feed the next batch."""
+    from fastapi.testclient import TestClient
+
+    from app import ai, content
+    from app.main import app
+    from app.models import ContentItem, Headline, Project
+
+    links = ["https://dj.com/a", "https://dj.com/b", "https://dj.com/c", "https://dj.com/d"]
+    body = " ".join(["Powered speakers make small gigs easier to set up and carry between rooms."] * 12)
+    good = ("---\ntitle: \"Best powered speakers\"\nslug: \"best-powered-speakers\"\nmeta_title: \"Best powered speakers\"\n"
+            "meta_description: \"How to pick one\"\nprimary_kw: \"powered speakers\"\n---\n\n# Best powered speakers\n\n"
+            f"{body} See [one]({links[0]}), [two]({links[1]}) and [three]({links[2]}).\n\n## Weight\n\n{body}\n\n## Power\n\n{body}\n")
+    monkeypatch.setattr(ai, "complete_json", lambda *a, **k: {"headlines": [
+        {"title": f"Headline {i}", "type": "new", "refresh_url": "", "primary_keyword": "powered speakers", "volume": "900",
+         "difficulty": "12", "position": "", "cluster": "speakers", "intent": "commercial", "angle": "gap", "why_it_wins": "x",
+         "evidence": "", "internal_links": [links[0], "https://not-allowed.com/x"], "words": "300", "confidence": "medium"}
+        for i in range(5)]})
+    monkeypatch.setattr(ai, "complete", lambda *a, **k: good)
+    with TestClient(app) as cl:
+        cl.post("/login", data={"email": "admin@test.com", "password": "pw"})
+        cl.post("/projects", data={"name": "DJ", "domain": "dj.com", "type": "ecommerce"})
+        pid = [x for x in cl.get("/api/projects").json() if x["domain"] == "dj.com"][0]["id"]
+        cl.post(f"/p/{pid}/platform", data={"m_content": "on", "focus": "content"})
+        assert "Keywords doc is empty" in cl.get(f"/p/{pid}").text
+        r = cl.post(f"/p/{pid}/content/knowledge/save", follow_redirects=False, data={"doc_keywords": "powered speakers | 900 | 12", "doc_linkmap": "\n".join(links),
+                                                     "doc_brand": "Plain, practical.", "settings": "1", "count": "2", "per": "week",
+                                                     "wc_min": "100", "wc_max": "2000", "autopilot": "on"})
+        assert r.status_code == 303, (r.status_code, r.text[:300])
+        with session_scope() as s:
+            p = s.get(Project, pid)
+            assert content.settings(p)["autopilot"] and content.due_count(s, p) == 2
+            made = content.pitch_headlines(s, p)
+            assert len(made) == 5 and made[0].data["internal_links"] == [links[0]]  # links outside the linkmap dropped
+            s.flush()
+            assert content.due_count(s, p) == 0  # one batch per window
+            hid, rid = made[0].id, made[1].id
+        page = cl.get(f"/p/{pid}/content").text
+        assert "Headline 0" in page and "To pick (5)" in page
+        cl.post(f"/p/{pid}/content/headlines/{hid}", data={"action": "approve"})
+        cl.post(f"/p/{pid}/content/headlines/{rid}", data={"action": "reject", "reason": "too broad"})
+        with session_scope() as s:
+            assert "too broad" in content.docs(s, pid)["rejected"]
+            p = s.get(Project, pid)
+            content.tick(s, lambda *a, **k: None)  # autopilot picks the approved headline
+            h = s.get(Headline, hid)
+            assert h.status == "drafting"
+            item = content.write_draft(s, h)
+            assert item.status == "pending_approval", item.data["qa"]
+            assert item.data["slug"] == "best-powered-speakers" and h.status == "drafted"
+            html = content.to_html(content.parse_front(item.data["markdown"])[1])
+            assert "<h2>Weight</h2>" in html
+        drafts = cl.get(f"/p/{pid}/content/drafts").text
+        assert "Best powered speakers" in drafts and "Push to site as draft" in drafts
+        assert "Best powered speakers" not in cl.get(f"/p/{pid}/queue").text  # not in the Links publishing queue

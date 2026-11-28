@@ -474,14 +474,15 @@ QUEUE_VIEWS = {  # Link publishing sub-tabs: every content status has a home, no
 def queue_page(pid: int, request: Request, page: int = 1, show: str = "", view: str = "", moved: str = "",
                search: str = "", db: Session = Depends(get_db)):
     p = _project(db, pid)
-    by_status = dict(db.execute(select(ContentItem.status, func.count()).where(ContentItem.project_id == pid)
+    by_status = dict(db.execute(select(ContentItem.status, func.count()).where(ContentItem.project_id == pid, ContentItem.channel != "content")
                                 .group_by(ContentItem.status)).all())
     counts = {k: sum(by_status.get(s, 0) for s in sts) for k, (_, sts) in QUEUE_VIEWS.items()}
     if view not in QUEUE_VIEWS and view != "signups":
         view = "approve" if counts["approve"] else "signups"
     items, pager = [], {"page": 1, "pages": 1, "total": 0}
     if view in QUEUE_VIEWS:
-        iq = select(ContentItem).where(ContentItem.project_id == pid, ContentItem.status.in_(QUEUE_VIEWS[view][1]))
+        iq = select(ContentItem).where(ContentItem.project_id == pid, ContentItem.channel != "content",  # Content section has its own Drafts tab
+                                       ContentItem.status.in_(QUEUE_VIEWS[view][1]))
         mail = ("outreach_email", "email")
         if show == "emails":
             iq = iq.where(ContentItem.channel.in_(mail))
@@ -1667,3 +1668,115 @@ def person_links_recheck(uid: int, request: Request, db: Session = Depends(get_d
     audit(db, me(request).id, f"Re-checked links of user {uid}")
     db.commit()
     return RedirectResponse(f"/team/{uid}/links", status_code=303)
+
+
+# ================================================================== Content section (app/content)
+def _content_ctx(db: Session, pid: int, request: Request, view: str) -> dict:
+    from app import content
+    from app.models import Headline
+
+    p = _project(db, pid)
+    hs = db.scalars(select(Headline).where(Headline.project_id == pid).order_by(Headline.created_at.desc()).limit(80)).all()
+    items = db.scalars(select(ContentItem).where(ContentItem.project_id == pid, ContentItem.channel == "content")
+                       .order_by(ContentItem.created_at.desc()).limit(60)).all()
+    jobs = db.scalars(select(Job).where(Job.project_id == pid, Job.type.in_(("content_headlines", "content_draft", "content_push")),
+                                        Job.status.in_(("queued", "running")))).all()
+    return {"p": p, "tab": "content" if view == "week" else f"content/{view}", "view": view, "cs": content.settings(p),
+            "docs": content.docs(db, pid), "DOC_HELP": content.DOC_HELP, "headlines": hs, "items": items, "busy": jobs,
+            "g": platform_modules.progress(db, p, "content"), "can_edit": authz.at_least(me(request), "manager")}
+
+
+@app.get("/p/{pid}/content", response_class=HTMLResponse)
+def content_week(pid: int, request: Request, db: Session = Depends(get_db)):
+    return templates.TemplateResponse(request, "content.html", _content_ctx(db, pid, request, "week"))
+
+
+@app.get("/p/{pid}/content/drafts", response_class=HTMLResponse)
+def content_drafts(pid: int, request: Request, db: Session = Depends(get_db)):
+    return templates.TemplateResponse(request, "content.html", _content_ctx(db, pid, request, "drafts"))
+
+
+@app.get("/p/{pid}/content/knowledge", response_class=HTMLResponse)
+def content_knowledge(pid: int, request: Request, saved: int = 0, db: Session = Depends(get_db)):
+    return templates.TemplateResponse(request, "content.html", {**_content_ctx(db, pid, request, "knowledge"), "saved": saved})
+
+
+@app.post("/p/{pid}/content/batch/pitch")
+def content_pitch(pid: int, request: Request, db: Session = Depends(get_db)):
+    _project(db, pid)
+    enqueue(db, "content_headlines", pid)
+    db.add(Event(project_id=pid, user_id=me(request).id, message="Content: headline batch requested"))
+    db.commit()
+    return RedirectResponse(f"/p/{pid}/content", status_code=303)
+
+
+@app.post("/p/{pid}/content/headlines/{hid}")
+def content_headline(pid: int, hid: int, request: Request, action: str = Form(...), reason: str = Form(""), db: Session = Depends(get_db)):
+    from app import content
+    from app.models import Headline
+
+    h = db.get(Headline, hid)
+    if h is None or h.project_id != pid:
+        raise HTTPException(404)
+    if action in ("approve", "reject"):
+        content.decide(db, h, action == "approve", reason)
+    elif action == "write_now" and h.status in ("approved", "failed", "drafted"):
+        h.status = "drafting"
+        enqueue(db, "content_draft", pid, headline_id=h.id)
+    else:
+        raise HTTPException(400)
+    db.add(Event(project_id=pid, user_id=me(request).id, message=f"Content headline {action}: {h.title[:80]}"))
+    db.commit()
+    return RedirectResponse(f"/p/{pid}/content", status_code=303)
+
+
+@app.post("/p/{pid}/content/items/{cid}")
+def content_item(pid: int, cid: int, request: Request, action: str = Form(...), db: Session = Depends(get_db)):
+    from app.models import Headline
+
+    it = db.get(ContentItem, cid)
+    if it is None or it.project_id != pid or it.channel != "content":
+        raise HTTPException(404)
+    if action == "push" and it.status == "pending_approval":
+        it.status = "approved"
+        enqueue(db, "content_push", pid, content_id=it.id)
+    elif action == "rewrite":
+        h = db.get(Headline, (it.data or {}).get("headline_id") or 0)
+        if h is None:
+            raise HTTPException(400)
+        it.status, h.status = "rejected", "drafting"
+        enqueue(db, "content_draft", pid, headline_id=h.id)
+    elif action == "discard":
+        it.status = "rejected"
+    else:
+        raise HTTPException(400)
+    db.add(Event(project_id=pid, user_id=me(request).id, message=f"Content draft {action}: {it.title[:80]}"))
+    db.commit()
+    return RedirectResponse(f"/p/{pid}/content/drafts", status_code=303)
+
+
+@app.post("/p/{pid}/content/knowledge/save")
+async def content_knowledge_save(pid: int, request: Request, db: Session = Depends(get_db)):
+    from app import content
+
+    if not authz.at_least(me(request), "manager"):
+        raise HTTPException(403)
+    p = _project(db, pid)
+    form = await request.form()
+    for name in content.DOCS:
+        if f"doc_{name}" in form:
+            content.save_doc(db, pid, name, str(form.get(f"doc_{name}") or ""))
+    if form.get("settings") == "1":
+        num = lambda k, d, lo, hi: max(lo, min(hi, int(form.get(k) or d)))  # noqa: E731
+        cur = json.loads(json.dumps((p.settings or {}).get("content") or {}))  # copy: in-place edits are not detected
+        cur.update({
+            "autopilot": bool(form.get("autopilot")),
+            "cadence": {"count": num("count", 2, 1, 30), "per": "month" if form.get("per") == "month" else "week"},
+            "word_count": {"min": num("wc_min", 1300, 300, 6000), "max": num("wc_max", 1800, 400, 8000)},
+            "banned_phrases": [x.strip() for x in str(form.get("banned_phrases") or "").splitlines() if x.strip()],
+            "author": str(form.get("author") or "").strip()[:80], "blog_handle": str(form.get("blog_handle") or "").strip()[:80],
+        })
+        p.settings = {**(p.settings or {}), "content": cur}
+    db.add(Event(project_id=pid, user_id=me(request).id, message="Content knowledge / settings saved"))
+    db.commit()
+    return RedirectResponse(f"/p/{pid}/content/knowledge?saved=1", status_code=303)

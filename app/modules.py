@@ -27,8 +27,8 @@ MODULES: dict[str, dict] = {
            "tabs": [("opportunities", "Targets"), ("outreach", "Outreach")]},
     "traffic": {"label": "Traffic", "goal": "Visitors from communities: Reddit, Quora, Pinterest",
                 "tabs": [("social", "Community")]},
-    "content": {"label": "Content", "goal": "Articles on your own site that rank", "tabs": [],
-                "soon": "Content Agent moves in here in Phase 4. Until then, own-blog articles are under Links > Publishing."},
+    "content": {"label": "Content", "goal": "Weekly articles on the site that rank (drafts only, a human publishes)",
+                "tabs": [("content", "This week"), ("content/drafts", "Drafts"), ("content/knowledge", "Knowledge")]},
     "outbound": {"label": "Outbound", "goal": "Installs and sales from proof-based cold email", "tabs": [],
                  "soon": "Runs on App Promoter. Connect it in Global settings (Outbound URL + platform token).",
                  "link": "https://promoter.buzzscouts.com"},
@@ -80,7 +80,7 @@ def _n(db: Session, q) -> int:
 
 def progress(db: Session, project: Project, key: str) -> dict:
     """{health, headline: (label, value), stats: [(label, value)], needs: [text], note}"""
-    return {"links": _links, "pr": _pr, "traffic": _traffic, "outbound": _outbound}.get(key, _soon)(db, project, key)
+    return {"links": _links, "pr": _pr, "traffic": _traffic, "outbound": _outbound, "content": _content}.get(key, _soon)(db, project, key)
 
 
 def _health(needs: list[tuple[str, str]]) -> tuple[str, list[str]]:
@@ -92,7 +92,8 @@ def _links(db: Session, p: Project, _key: str) -> dict:
     week = utcnow() - timedelta(days=7)
     live = _n(db, select(func.count()).select_from(EarnedLink).where(EarnedLink.project_id == p.id, EarnedLink.status == "live"))
     lost = _n(db, select(func.count()).select_from(EarnedLink).where(EarnedLink.project_id == p.id, EarnedLink.status == "lost"))
-    items = select(func.count()).select_from(ContentItem).where(ContentItem.project_id == p.id, ContentItem.channel.notin_(EMAIL_CHANNELS))
+    items = select(func.count()).select_from(ContentItem).where(ContentItem.project_id == p.id,
+                                                               ContentItem.channel.notin_(EMAIL_CHANNELS + ("content",)))
     to_approve = _n(db, items.where(ContentItem.status.in_(("draft", "pending_approval"))))
     published7 = _n(db, items.where(ContentItem.status == "published", ContentItem.updated_at >= week))
     failed = _n(db, items.where(ContentItem.status == "failed"))
@@ -162,6 +163,14 @@ def _traffic(db: Session, p: Project, _key: str) -> dict:
     return {"health": "amber" if pending else "green", "headline": ("Drafts waiting", pending),
             "stats": [("Posted", int(by.get("posted", 0))), ("Approved", s.get("approved", 0)), ("Threads seen", s.get("seen", 0))],
             "needs": needs}
+
+
+def _content(db: Session, p: Project, _key: str) -> dict:
+    from app import content
+
+    g = content.progress(db, p)
+    health, texts = _health(g["needs"])
+    return {"health": health, "headline": g["headline"], "stats": g["stats"], "needs": texts}
 
 
 _OUT_CACHE: dict = {"t": 0.0, "v": None}

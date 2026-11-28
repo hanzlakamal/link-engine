@@ -1,0 +1,84 @@
+{% extends "base.html" %}{% block body %}
+<style>
+.hl{border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin-bottom:10px}
+.hl h4{margin:0 0 6px;font-size:1.05em}.hl .meta{color:var(--muted);font-size:.9em;margin:2px 0}
+.qa-fail{color:var(--bad)}.qa-warn{color:var(--warn)}
+textarea.doc{width:100%;min-height:160px;font-family:ui-monospace,Consolas,monospace;font-size:.9em}
+pre.md{white-space:pre-wrap;max-height:420px;overflow:auto;background:var(--chip);padding:10px;border-radius:8px;font-size:.88em}
+</style>
+
+<div class="card" style="margin-bottom:16px"><div class="row">
+<span class="hdot h-{{ g.health }}" style="width:12px;height:12px;border-radius:50%;display:inline-block;background:var({{ '--win' if g.health=='green' else ('--bad' if g.health=='red' else '--warn') }})"></span>
+<b>{{ g.headline[0] }}: {{ g.headline[1] }}</b>
+{% for l,v in g.stats %}<span class="chip">{{ l }}: {{ v }}</span>{% endfor %}
+<span style="flex:1"></span>
+<span class="chip {{ 'win' if cs.autopilot else 'warn' }}">autopilot {{ 'on' if cs.autopilot else 'off' }}</span>
+{% if busy %}<span class="chip action">working: {{ busy|map(attribute='type')|join(', ')|replace('content_','') }}</span>{% endif %}
+</div>
+{% if g.needs %}<ul style="margin:8px 0 0">{% for n in g.needs %}<li>{{ n }}</li>{% endfor %}</ul>{% endif %}
+</div>
+
+{% if view == 'week' %}
+<div class="row" style="margin-bottom:12px">
+<form method="post" action="/p/{{ p.id }}/content/batch/pitch" class="inline"><button class="primary">Pitch headlines now</button></form>
+<small class="muted">Autopilot pitches {{ cs.cadence.count + 3 }} headlines when this {{ cs.cadence.per }}'s batch is due, and writes approved ones by itself.</small>
+</div>
+{% set pitched = headlines|selectattr('status','equalto','pitched')|list %}
+<h3>To pick ({{ pitched|length }})</h3>
+{% for h in pitched %}<div class="hl">
+<h4>{{ h.title }}</h4>
+<div class="meta">{{ h.data.type or 'new' }}{% if h.data.refresh_url %} of {{ h.data.refresh_url }}{% endif %} · keyword <b>{{ h.data.primary_keyword }}</b> (vol {{ h.data.volume }}, KD {{ h.data.difficulty }}, now {{ h.data.position or 'unranked' }}) · {{ h.data.confidence }}</div>
+<div class="meta"><b>Angle:</b> {{ h.data.angle }}</div>
+<div class="meta"><b>Why it wins:</b> {{ h.data.why_it_wins }}</div>
+{% if h.data.evidence %}<div class="meta"><b>Evidence:</b> {{ h.data.evidence }}</div>{% endif %}
+<div class="row" style="margin-top:8px">
+<form method="post" action="/p/{{ p.id }}/content/headlines/{{ h.id }}" class="inline"><input type="hidden" name="action" value="approve"><button class="primary">Approve</button></form>
+<form method="post" action="/p/{{ p.id }}/content/headlines/{{ h.id }}" class="row"><input type="hidden" name="action" value="reject">
+<input name="reason" placeholder="Why not? (teaches the next batch)" style="min-width:280px"><button>Reject</button></form>
+</div></div>
+{% else %}<p class="muted">Nothing to pick. Click <b>Pitch headlines now</b>, or wait for autopilot.</p>{% endfor %}
+
+<h3>In progress</h3>
+{% for h in headlines if h.status in ('approved','drafting','failed') %}<div class="row" style="margin:6px 0">
+<span class="chip {{ 'warn' if h.status=='failed' else '' }}">{{ h.status }}</span> {{ h.title }}
+{% if h.status in ('approved','failed') %}<form method="post" action="/p/{{ p.id }}/content/headlines/{{ h.id }}" class="inline"><input type="hidden" name="action" value="write_now"><button>Write now</button></form>{% endif %}
+</div>{% else %}<p class="muted">Nothing approved and waiting.</p>{% endfor %}
+
+<details style="margin-top:12px"><summary>Rejected headlines</summary>
+{% for h in headlines if h.status == 'rejected' %}<div class="meta">{{ h.batch }} · {{ h.title }} — <i>{{ h.reason or 'no reason' }}</i></div>{% endfor %}
+</details>
+
+{% elif view == 'drafts' %}
+{% for it in items if it.status != 'rejected' %}<div class="hl">
+<div class="row"><h4 style="margin:0">{{ it.title }}</h4><span style="flex:1"></span>
+<span class="chip {{ 'win' if it.status=='published' else ('warn' if it.status=='failed' else '') }}">{{ {'pending_approval':'passed QA · review','failed':'failed QA','approved':'pushing…','published':'draft on site'}.get(it.status, it.status) }}</span></div>
+<div class="meta">{{ it.data.meta.primary_kw if it.data.meta }} · {{ it.created_at.strftime('%b %d') }}{% if it.published_url %} · <a href="{{ it.published_url }}" target="_blank" rel="noopener">open on site ↗</a>{% endif %}{% if it.data.push %} · {{ it.data.push }}{% endif %}</div>
+{% for f in it.data.qa or [] %}<div class="meta qa-{{ f.level }}">{{ f.level }} · {{ f.code }}: {{ f.message }}</div>{% endfor %}
+<details><summary>Read the draft</summary><pre class="md">{{ it.data.markdown }}</pre></details>
+<div class="row" style="margin-top:8px">
+{% if it.status == 'pending_approval' %}<form method="post" action="/p/{{ p.id }}/content/items/{{ it.id }}" class="inline"><input type="hidden" name="action" value="push"><button class="primary" title="Creates an unpublished draft on the client's blog">Push to site as draft</button></form>{% endif %}
+{% if it.status in ('pending_approval','failed') %}
+<form method="post" action="/p/{{ p.id }}/content/items/{{ it.id }}" class="inline"><input type="hidden" name="action" value="rewrite"><button>Rewrite</button></form>
+<form method="post" action="/p/{{ p.id }}/content/items/{{ it.id }}" class="inline"><input type="hidden" name="action" value="discard"><button>Discard</button></form>{% endif %}
+</div></div>
+{% else %}<p class="muted">No drafts yet. Approve headlines on <a href="/p/{{ p.id }}/content">This week</a>.</p>{% endfor %}
+
+{% elif view == 'knowledge' %}
+{% if saved %}<div class="banner" style="border-color:var(--win)">Saved.</div>{% endif %}
+<form method="post" action="/p/{{ p.id }}/content/knowledge/save">
+<div class="card" style="margin-bottom:16px"><h3>Schedule &amp; rules</h3><input type="hidden" name="settings" value="1">
+<p><label><input type="checkbox" name="autopilot" {{ 'checked' if cs.autopilot }}> <b>Autopilot</b>: pitch headlines when a batch is due and write approved ones by itself (you still approve headlines and push drafts)</label></p>
+<p class="row"><label>Posts <input type="number" name="count" value="{{ cs.cadence.count }}" min="1" max="30" style="width:70px"></label>
+<label>per <select name="per"><option {{ 'selected' if cs.cadence.per=='week' }}>week</option><option {{ 'selected' if cs.cadence.per=='month' }}>month</option></select></label>
+<label>Words <input type="number" name="wc_min" value="{{ cs.word_count.min }}" style="width:90px"> to <input type="number" name="wc_max" value="{{ cs.word_count.max }}" style="width:90px"></label></p>
+<p class="row"><label>Author <input name="author" value="{{ cs.author }}"></label><label>Shopify blog handle <input name="blog_handle" value="{{ cs.blog_handle }}" placeholder="e.g. buying-guides"></label></p>
+<p><label>Banned phrases (one per line)<br><textarea name="banned_phrases" rows="4" style="width:100%">{{ (cs.banned_phrases or [])|join('\n') }}</textarea></label></p>
+</div>
+{% for name, help in DOC_HELP.items() %}<div class="card" style="margin-bottom:16px"><h3 style="margin-bottom:4px">{{ name|capitalize }}</h3>
+<p class="muted" style="margin-top:0">{{ help }}</p>
+<textarea class="doc" name="doc_{{ name }}" {{ '' if can_edit else 'readonly' }}>{{ docs[name] }}</textarea></div>{% endfor %}
+{% if can_edit %}<button class="primary">Save knowledge &amp; settings</button>{% endif %}
+</form>
+<p class="muted"><small>Blog connection: Accounts tab (shopify_hub or wordpress_hub). Drafts are always created unpublished.</small></p>
+{% endif %}
+{% endblock %}

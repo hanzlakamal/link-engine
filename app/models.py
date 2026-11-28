@@ -325,3 +325,33 @@ class IndexTask(TimestampMixin, Base):
     error: Mapped[str] = mapped_column(Text, default="")
     report: Mapped[dict] = mapped_column(JSON, default=dict)  # {"indexed": [...], "unindexed": [...]}
     data: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class ContentDoc(Base):
+    """Content section knowledge per project (from Content Agent): brand, evidence, linkmap, keywords, media, formats,
+    rejected. These are the ONLY sources the writer may use for voice, claims, links and images."""
+
+    __tablename__ = "content_docs"
+    __table_args__ = (UniqueConstraint("project_id", "name"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(40))  # brand | evidence | linkmap | keywords | media | formats | rejected
+    body: Mapped[str] = mapped_column(Text, default="")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class Headline(Base):
+    """A pitched article idea. Human approves/rejects (with a reason that feeds the next batch); approved -> drafted."""
+
+    __tablename__ = "content_headlines"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    batch: Mapped[str] = mapped_column(String(10), index=True)  # YYYY-MM-DD the batch was pitched
+    title: Mapped[str] = mapped_column(Text, default="")
+    # pitched | approved | drafting | drafted | failed | rejected
+    status: Mapped[str] = mapped_column(String(20), default="pitched", index=True)
+    reason: Mapped[str] = mapped_column(Text, default="")  # why rejected (fed back into the next batch)
+    data: Mapped[dict] = mapped_column(JSON, default=dict)  # type, refresh_url, keyword, volume, kd, cluster, angle, ...
+    content_item_id: Mapped[int | None] = mapped_column(ForeignKey("content_items.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
