@@ -1107,3 +1107,31 @@ def test_content_needs_notes_never_published():
     assert [k for k, _ in content.needs(md)] == ["image", "source", "image"]
     html = content.to_html(md)
     assert "NEEDS" not in html and "Good text here." in html and "More." in html
+
+
+def test_content_stock_images(monkeypatch):
+    """Image notes -> stock photos: first = featured, no repeats, instruction-notes ignored, upload used for WordPress."""
+    from app.content import images
+
+    assert images.parse_note("featured image showing a wrapped gift pile at a party. media.md is empty | gift pile at a party") == \
+        ("a wrapped gift pile at a party", "gift pile at a party")
+    assert images.parse_note("write alt text once the featured image is chosen") is None
+    calls = []
+
+    def fake_search(key, query, used, n=1):
+        calls.append(query)
+        pool = [{"id": str(i), "url": f"https://img/{i}.jpg", "photographer": "Ana", "page": ""} for i in range(1, 6)]
+        return [p for p in pool if p["id"] not in used][:n]
+
+    monkeypatch.setattr(images, "search_pexels", fake_search)
+    md = ("# T\n\n[NEEDS IMAGE: gifts on a table | gifts on a table]\n\nText.\n\n[NEEDS IMAGE: office party laughing | coworkers laughing]\n\n"
+          "[NEEDS IMAGE: write alt text once the featured image is chosen]\n")
+    up = lambda url, fn, alt, cap: {"id": 99, "url": "https://site/wp-content/" + fn + ".jpg"}  # noqa: E731
+    out, featured, ids = images.fill(md, key="k", used={"1"}, upload=up)
+    assert featured == {"id": 99, "url": "https://site/wp-content/gifts-on-a-table.jpg", "alt": "gifts on a table"}
+    assert ids == ["2", "3"] and "1" not in ids  # never reuses a photo
+    assert "![coworkers laughing](https://site/wp-content/coworkers-laughing.jpg)" in out and "Photo: Ana / Pexels" in out
+    assert "gifts on a table](" not in out  # featured image is not repeated in the body
+    assert "write alt text" in out  # instruction note left for strip_needs()
+    out2, f2, ids2 = images.fill(md, key="", used=set())
+    assert out2 == md and f2 is None and ids2 == []  # no key: nothing changes

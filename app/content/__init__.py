@@ -42,10 +42,10 @@ DEFAULTS = {
     "word_count": {"min": 1300, "max": 2200},
     "headlines": {"overpitch": 3},
     "max_outbound": 3,  # links to trusted outside sources (studies, official data); more reads as a link farm
+    "images": {"source": "stock", "min": 1, "max": 4},  # stock = free Pexels photos; media_only = media doc; none
     "internal_links": {"enabled": True, "per_1000": [3, 6], "product_share": 30, "max_per_page_30d": 3,
                        "anchor_mix": {"descriptive": 55, "partial": 25, "exact": 5, "branded": 15},
                        "money_in_first_paragraph": False, "min": 3, "max": 6},
-    "images": {"min": 3, "max": 10},
     "banned_phrases": [],
     "author": "",
     "blog_handle": "",  # Shopify blog handle for content posts (empty = project publishing setting)
@@ -80,6 +80,18 @@ DRAFT_GOALS = {
                         "tables, steps, a summary box), cite trusted outside sources where facts need support. Earn the link."),
     "rankings": "Write to rank and convert: answer the query fast, then go deeper than page one, with clear product paths.",
     "mixed": "Follow the headline spec's asset type: linkable asset pieces must be citable; ranking pieces must answer fast.",
+}
+
+
+IMAGE_RULES = {
+    "stock": ("## Images\nThis client uses free stock photos, picked automatically on delivery. Where a picture genuinely helps "
+              "the reader (the FIRST one becomes the featured image), put a line on its own: "
+              "[NEEDS IMAGE: what the photo shows, 3-8 plain words | alt text that describes it for screen readers]. "
+              "{n} images at most. Describe scenes stock libraries have (people, objects, settings), never brand products. "
+              "Do not write image URLs or frontmatter image_url."),
+    "media_only": ("## Images\nUse ONLY images from media.md (real photos of this client). If the right one doesn't exist, write "
+                   "[NEEDS IMAGE: what is needed] and a human adds it."),
+    "none": "## Images\nThis client doesn't want images in posts. Use none.",
 }
 
 
@@ -268,6 +280,7 @@ def write_draft(s: Session, h: Headline) -> ContentItem:
     plan = seo.plan_links(cl.cfg, pages, topic, target_words, recent, exclude=(h.data or {}).get("refresh_url", ""))
     base = (DRAFT_GOALS.get(cl.cfg.get("goal"), DRAFT_GOALS["linkable_assets"]) + "\n\n"
             + seo.plan_prompt(plan, cl.cfg, target_words) + "\n\n"
+            + IMAGE_RULES.get(cl.cfg["images"].get("source", "stock"), "").format(n=cl.cfg["images"].get("max", 4)) + "\n\n"
             f"Outbound links to trusted outside sources: at most {cl.cfg.get('max_outbound', 3)}, only where a fact needs support.\n\n"
             f"Client: {project.name} ({project.domain}). Write the draft for this approved headline.\n\n"
             f"## Approved headline spec\n{json.dumps({'title': h.title, **(h.data or {})}, indent=1)}\n\n"
@@ -331,10 +344,44 @@ def to_html(markdown_body: str) -> str:
     return md_lib.markdown(strip_needs(markdown_body), extensions=["tables", "sane_lists"])
 
 
-def html_for(item: ContentItem) -> str:
-    """Finished post as HTML (title as H1), for manual delivery: copy/paste or download."""
-    meta, body = parse_front((item.data or {}).get("markdown", ""))
-    return to_html(body)
+def _used_photos(project: Project) -> set[str]:
+    return set(((project.settings or {}).get("content") or {}).get("used_photos", []))
+
+
+def _remember_photos(project: Project, ids: list[str]) -> None:
+    if not ids:
+        return
+    st = json.loads(json.dumps(project.settings or {}))
+    cs = st.setdefault("content", {})
+    cs["used_photos"] = (cs.get("used_photos", []) + ids)[-1000:]
+    project.settings = st
+
+
+def _filled(s: Session | None, item: ContentItem, project: Project, upload=None) -> tuple[str, dict | None]:
+    """Markdown with stock photos filled in (once per item: the result is remembered on the item)."""
+    from app.config import get_settings
+    from app.content import images
+
+    d = item.data or {}
+    md = d.get("markdown", "")
+    if d.get("filled_md") and not upload:
+        return d["filled_md"], d.get("featured")
+    if settings(project)["images"].get("source", "stock") != "stock" or not get_settings().pexels_api_key:
+        return md, None
+    out, featured, ids = images.fill(md, key=get_settings().pexels_api_key, used=_used_photos(project), upload=upload,
+                                     max_images=int(settings(project)["images"].get("max", 4)))
+    _remember_photos(project, ids)
+    item.data = {**d, "filled_md": out, "featured": featured, "photos": ids}
+    return out, featured
+
+
+def html_for(item: ContentItem, s: Session | None = None) -> str:
+    """Finished post as HTML for manual delivery (stock photos inline, featured image on top)."""
+    project = s.get(Project, item.project_id) if s else None
+    md, featured = _filled(s, item, project) if project else ((item.data or {}).get("markdown", ""), None)
+    meta, body = parse_front(md)
+    top = f'<p><img src="{featured["url"]}" alt="{featured["alt"]}"></p>\n' if featured else ""
+    return top + to_html(body)
 
 
 def push_draft(s: Session, item: ContentItem, live: bool | None = None, auto: bool = False) -> tuple[bool, str]:
@@ -358,9 +405,6 @@ def push_draft(s: Session, item: ContentItem, live: bool | None = None, auto: bo
                                                   PlatformAccount.active.is_(True)))
     if acct is None:
         return False, "No blog connected (Accounts: shopify_hub or wordpress_hub)."
-    meta, body = parse_front((item.data or {}).get("markdown", ""))
-    body = re.sub(r"^#\s+.+\n", "", body.lstrip(), count=1)  # H1 = the article title on the blog
-    html = to_html(body)
     creds = json.loads(decrypt(acct.secret) or "{}")
     site = (acct.data or {}).get("site_url", "").rstrip("/")
     try:
@@ -368,6 +412,16 @@ def push_draft(s: Session, item: ContentItem, live: bool | None = None, auto: bo
     except ValueError as e:
         return False, str(e)
     with httpx.Client(timeout=60) as c:
+        upload = None
+        if acct.platform == "wordpress_hub":
+            from app.content import images
+
+            wp_auth = (creds.get("username", ""), creds.get("password", ""))
+            upload = lambda url, fn, alt, cap: images.wp_upload(c, site, wp_auth, url, fn, alt, cap)  # noqa: E731
+        md, featured = _filled(s, item, project, upload=upload)
+        meta, body = parse_front(md)
+        body = re.sub(r"^#\s+.+\n", "", body.lstrip(), count=1)  # H1 = the article title on the blog
+        html = to_html(body)
         if acct.platform == "shopify_hub":
             from app.config import project_cfg
 
@@ -389,6 +443,8 @@ def push_draft(s: Session, item: ContentItem, live: bool | None = None, auto: bo
                         "value": meta.get("meta_description", "")[:160]}) if m["value"]]}
             if meta.get("image_url"):
                 art["image"] = {"src": meta["image_url"], "alt": meta.get("image_alt", "")}
+            elif featured:
+                art["image"] = {"src": featured["url"], "alt": featured["alt"]}
             r = c.post(f"{site}/admin/api/{ver}/blogs/{blog['id']}/articles.json", headers=hdr,
                        json={"article": {k: v for k, v in art.items() if v not in (None, "", [])}})
             if r.status_code >= 300:
@@ -399,9 +455,11 @@ def push_draft(s: Session, item: ContentItem, live: bool | None = None, auto: bo
             _after_push(s, project, item, live)
             return True, f"{'Published' if live else 'Draft created'} on Shopify ({blog['handle']}){held}"
         auth = (creds.get("username", ""), creds.get("password", ""))
-        r = c.post(f"{site}/wp-json/wp/v2/posts", auth=auth, json={
-            "title": item.title, "content": html, "status": "publish" if live else "draft", "slug": meta.get("slug") or "",
-            "excerpt": meta.get("excerpt", "")})
+        post = {"title": item.title, "content": html, "status": "publish" if live else "draft", "slug": meta.get("slug") or "",
+                "excerpt": meta.get("excerpt", "")}
+        if featured and featured.get("id"):
+            post["featured_media"] = featured["id"]
+        r = c.post(f"{site}/wp-json/wp/v2/posts", auth=auth, json=post)
         if r.status_code >= 300:
             return False, f"WordPress {r.status_code}: {r.text[:200]}"
         item.published_url = r.json().get("link", "")

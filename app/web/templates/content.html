@@ -91,6 +91,11 @@ pre.md{white-space:pre-wrap;max-height:420px;overflow:auto;background:var(--chip
 <p class="row"><label>Delivery <select name="delivery">
 {% for v, l in [('manual','Manual: I copy the HTML to the site'),('draft','Draft on site: unpublished, a human publishes'),('publish','Publish automatically after QA (own sites)')] %}<option value="{{ v }}" {{ 'selected' if cs.delivery == v }}>{{ l }}</option>{% endfor %}</select></label></p>
 </div>
+<div class="card" style="margin-bottom:16px"><h3>Images</h3>
+<p class="row"><label>Source <select name="img_source">
+{% for v, l in [('stock','Free stock photos (Pexels), picked to match each spot'),("media_only","Only this client's own photos (Media doc)"),('none','No images')] %}<option value="{{ v }}" {{ 'selected' if cs.images.source == v }}>{{ l }}</option>{% endfor %}</select></label>
+<label>Max per post <input type="number" name="img_max" value="{{ cs.images.max }}" min="0" max="10" style="width:70px"></label></p>
+<p class="muted" style="margin:0">Stock photos are uploaded to the site's media library with alt text; the first is the featured image. Swap any picture in WordPress. Needs a Pexels key in Global settings.</p></div>
 <div class="card" style="margin-bottom:16px"><h3>Internal linking</h3>
 <p><label><input type="checkbox" name="il_enabled" {{ 'checked' if cs.internal_links.enabled }}> <b>Use internal links</b></label></p>
 <p class="row"><label>Links per 1,000 words <input type="number" name="il_lo" value="{{ cs.internal_links.per_1000[0] }}" style="width:70px"> to <input type="number" name="il_hi" value="{{ cs.internal_links.per_1000[1] }}" style="width:70px"></label>

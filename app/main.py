@@ -1365,7 +1365,7 @@ async def save_settings(pid: int, request: Request, db: Session = Depends(get_db
 
 SECRET_LABELS = [("anthropic_api_key", "Anthropic API key"), ("ahrefs_api_key", "Ahrefs API key"),
                  ("dataforseo_login", "DataForSEO login"), ("dataforseo_password", "DataForSEO password"),
-                 ("engine_key", "Email engine key (outreach sending, ee_...)"), ("outbound_token", "Outbound: App Promoter platform token"), ("hunter_api_key", "Hunter.io API key (optional contact finder)"),
+                 ("engine_key", "Email engine key (outreach sending, ee_...)"), ("outbound_token", "Outbound: App Promoter platform token"), ("pexels_api_key", "Pexels API key (free stock photos for Content posts)"), ("hunter_api_key", "Hunter.io API key (optional contact finder)"),
                  ("brave_api_key", "Brave Search API key (optional, Launch Kit search)"),
                  ("speedyindex_api_key", "SpeedyIndex API key (optional backlink indexer)"),
                  ("rapid_indexer_api_key", "Rapid URL Indexer API key (optional backlink indexer)")]
@@ -1802,7 +1802,9 @@ def content_item_html(pid: int, cid: int, download: int = 0, db: Session = Depen
     if it is None or it.project_id != pid or it.channel != "content":
         raise HTTPException(404)
     headers = {"Content-Disposition": f'attachment; filename="{(it.data or {}).get("slug") or cid}.html"'} if download else {}
-    return PlainTextResponse(content.html_for(it), headers=headers)
+    html = content.html_for(it, s=db)
+    db.commit()  # stock photos picked for manual delivery are remembered (same photos next time, no repeats)
+    return PlainTextResponse(html, headers=headers)
 
 
 @app.post("/p/{pid}/content/knowledge/save")
@@ -1828,6 +1830,8 @@ async def content_knowledge_save(pid: int, request: Request, db: Session = Depen
             "delivery": form.get("delivery") if form.get("delivery") in ("manual", "draft", "publish") else "draft",
             "goal": form.get("goal") if form.get("goal") in ("linkable_assets", "rankings", "mixed") else "linkable_assets",
             "max_outbound": num("max_outbound", 3, 0, 10),
+            "images": {"source": form.get("img_source") if form.get("img_source") in ("stock", "media_only", "none") else "stock",
+                       "min": 1 if form.get("img_source") != "none" else 0, "max": num("img_max", 4, 0, 10)},
             "internal_links": {
                 "enabled": bool(form.get("il_enabled")), "per_1000": [num("il_lo", 3, 0, 20), max(num("il_lo", 3, 0, 20), num("il_hi", 6, 1, 30))],
                 "product_share": num("il_share", 30, 0, 100), "max_per_page_30d": num("il_budget", 3, 1, 50),
