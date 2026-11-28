@@ -1372,11 +1372,11 @@ SECRET_LABELS = [("anthropic_api_key", "Anthropic API key"), ("ahrefs_api_key", 
 
 
 @app.get("/settings", response_class=HTMLResponse)
-def app_settings_page(request: Request, saved: int = 0, db: Session = Depends(get_db)):
+def app_settings_page(request: Request, saved: int = 0, error: str = "", db: Session = Depends(get_db)):
     s = get_settings()
     stored = {r.key for r in db.scalars(select(AppSetting)) if r.value}
     status = {k: ("saved in app" if k in stored else ("from env" if getattr(s, k) else "")) for k, _ in SECRET_LABELS}
-    return templates.TemplateResponse(request, "app_settings.html", {
+    return templates.TemplateResponse(request, "app_settings.html", {"error": error, 
         "s": s, "secrets": SECRET_LABELS, "status": status, "saved": saved})
 
 
@@ -1389,6 +1389,12 @@ async def app_settings_save(request: Request, db: Session = Depends(get_db)):
         row.value = value
         db.add(row)
 
+    # Browsers like to auto-fill a saved login password into password boxes: refuse values that can't be the key.
+    prefixes = {"anthropic_api_key": "sk-ant-", "engine_key": "ee_"}
+    bad = [k for k, pre in prefixes.items() if (form.get(k) or "").strip() and not form.get(k).strip().startswith(pre)]
+    if bad:
+        return RedirectResponse("/settings?error=" + "Not saved: " + ", ".join(bad) + " doesn't look like a real key "
+                                "(your browser may have auto-filled a password)", status_code=303)
     for k in SECRET_KEYS:
         if form.get(f"clear_{k}"):
             put(k, "")

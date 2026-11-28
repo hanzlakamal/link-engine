@@ -1081,3 +1081,19 @@ def test_content_seo_rules():
     assert [c for _lv, c, _m in seo.check(md, off, pages, [], 1000, "shop.com")] == ["links_not_wanted"]
     backs = seo.link_backs(pages, "cat lover gift shirts", "https://shop.com/new-post/")
     assert backs and backs[0]["url"] == "https://shop.com/cat-lover-gift-ideas/"
+
+
+def test_global_settings_refuses_autofilled_password():
+    """A browser-autofilled password must never replace the Anthropic / engine key."""
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+    from app.models import AppSetting
+    with TestClient(app) as cl:
+        cl.post("/login", data={"email": "admin@test.com", "password": "pw"})
+        r = cl.post("/settings", data={"anthropic_api_key": "HanzlaK12345"}, follow_redirects=False)
+        assert r.status_code == 303 and "error=" in r.headers["location"]
+        with session_scope() as s:
+            row = s.get(AppSetting, "anthropic_api_key")
+            assert row is None or not row.value
+        assert "doesn" in cl.get(r.headers["location"]).text
