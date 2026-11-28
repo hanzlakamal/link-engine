@@ -465,7 +465,7 @@ def _content_push(s, project, payload):
     item = s.get(ContentItem, payload["content_id"])
     if item is None or item.project_id != project.id or item.channel != "content":
         return {"skipped": True}
-    ok, msg = content.push_draft(s, item, live=payload.get("live"))
+    ok, msg = content.push_draft(s, item, live=payload.get("live"), auto=payload.get("live") is None)
     item.status = "published" if ok else "pending_approval"
     item.data = {**(item.data or {}), "push": msg}
     pipeline.event(s, project.id, f"Content: {msg} · {item.title[:60]}", "win" if ok else "warn")

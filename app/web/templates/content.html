@@ -53,6 +53,8 @@ pre.md{white-space:pre-wrap;max-height:420px;overflow:auto;background:var(--chip
 <div class="row"><h4 style="margin:0">{{ it.title }}</h4><span style="flex:1"></span>
 <span class="chip {{ 'win' if it.status=='published' else ('warn' if it.status=='failed' else '') }}">{{ {'pending_approval':'passed QA · review','failed':'failed QA','approved':'delivering…'}.get(it.status) or (('live on site' if it.data.live else ('posted' if cs.delivery == 'manual' else 'draft on site')) if it.status == 'published' else it.status) }}</span></div>
 <div class="meta">{{ it.data.meta.primary_kw if it.data.meta }} · {{ it.created_at.strftime('%b %d') }}{% if it.published_url %} · <a href="{{ it.published_url }}" target="_blank" rel="noopener">open on site ↗</a>{% endif %}{% if it.data.push %} · {{ it.data.push }}{% endif %}</div>
+{% set nd = needs_of(it) %}{% if nd and it.status != 'published' %}<div class="meta" style="border-left:3px solid var(--warn);padding-left:8px;margin:6px 0"><b>Needs you before it's complete</b> (these notes are never published):
+{% for kind, note in nd %}<div>· {{ note }}</div>{% endfor %}</div>{% endif %}
 {% for f in it.data.qa or [] %}<div class="meta qa-{{ f.level }}">{{ f.level }} · {{ f.code }}: {{ f.message }}</div>{% endfor %}
 {% if it.data.asset_type %}<div class="meta"><b>Asset:</b> {{ it.data.asset_type }}{% if it.data.who_links %} · <b>who would link:</b> {{ it.data.who_links }}{% endif %}</div>{% endif %}
 {% if it.data.links %}<div class="meta"><b>Internal links ({{ it.data.links|length }}):</b> {% for l in it.data.links %}<span class="chip" title="{{ l.url }}">{{ l.anchor }}</span> {% endfor %}</div>{% endif %}

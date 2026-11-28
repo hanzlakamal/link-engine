@@ -1688,6 +1688,7 @@ def _content_ctx(db: Session, pid: int, request: Request, view: str) -> dict:
     jobs = db.scalars(select(Job).where(Job.project_id == pid, Job.type.in_(("content_headlines", "content_draft", "content_push")),
                                         Job.status.in_(("queued", "running")))).all()
     return {"p": p, "tab": "content" if view == "week" else f"content/{view}", "view": view, "cs": content.settings(p),
+            "needs_of": lambda it: content.needs((it.data or {}).get("markdown", "")),
             "docs": content.docs(db, pid), "DOC_HELP": content.DOC_HELP, "headlines": hs, "items": items, "busy": jobs,
             "g": platform_modules.progress(db, p, "content"), "can_edit": authz.at_least(me(request), "manager")}
 

@@ -1097,3 +1097,13 @@ def test_global_settings_refuses_autofilled_password():
             row = s.get(AppSetting, "anthropic_api_key")
             assert row is None or not row.value
         assert "doesn" in cl.get(r.headers["location"]).text
+
+
+def test_content_needs_notes_never_published():
+    from app import content
+
+    md = ("# T\n\n[NEEDS IMAGE: featured image of gifts]\n\nGood text [NEEDS SOURCE: real test notes] here.\n\n"
+          "> [NEEDS IMAGE: alt text later]\n\nMore.\n")
+    assert [k for k, _ in content.needs(md)] == ["image", "source", "image"]
+    html = content.to_html(md)
+    assert "NEEDS" not in html and "Good text here." in html and "More." in html

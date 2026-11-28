@@ -311,10 +311,24 @@ def write_draft(s: Session, h: Headline) -> ContentItem:
 
 
 # ------------------------------------------------------------------ push to the client's blog (always a draft)
+NEEDS_RE = re.compile(r"\[NEEDS (IMAGE|SOURCE)[^\]]*\]")
+
+
+def needs(md: str) -> list[tuple[str, str]]:
+    """Notes the writer left for a human: [NEEDS IMAGE: ...] / [NEEDS SOURCE: ...]."""
+    return [(m.group(1).lower(), m.group(0)[1:-1]) for m in NEEDS_RE.finditer(md or "")]
+
+
+def strip_needs(md: str) -> str:
+    """Notes for humans never reach the site: drop lines that are only a note, remove inline notes."""
+    lines = [ln for ln in md.splitlines() if not re.fullmatch(r"\s*[*_>]*\s*\[NEEDS [^\]]*\]\s*[*_]*\s*", ln)]
+    return re.sub(r"\s*\[NEEDS (IMAGE|SOURCE)[^\]]*\]", "", "\n".join(lines))
+
+
 def to_html(markdown_body: str) -> str:
     import markdown as md_lib
 
-    return md_lib.markdown(markdown_body, extensions=["tables", "sane_lists"])
+    return md_lib.markdown(strip_needs(markdown_body), extensions=["tables", "sane_lists"])
 
 
 def html_for(item: ContentItem) -> str:
@@ -323,7 +337,7 @@ def html_for(item: ContentItem) -> str:
     return to_html(body)
 
 
-def push_draft(s: Session, item: ContentItem, live: bool | None = None) -> tuple[bool, str]:
+def push_draft(s: Session, item: ContentItem, live: bool | None = None, auto: bool = False) -> tuple[bool, str]:
     """Create the article on the client's Shopify / WordPress blog: unpublished draft, or published when the client's
     delivery mode is 'publish' (live=None reads it from settings)."""
     import httpx
@@ -336,6 +350,9 @@ def push_draft(s: Session, item: ContentItem, live: bool | None = None) -> tuple
     cfg = settings(project)
     if live is None:
         live = cfg.get("delivery") == "publish"
+    held = ""
+    if live and auto and any(kind == "source" for kind, _n in needs((item.data or {}).get("markdown", ""))):
+        live, held = False, " (held as draft: it still has NEEDS SOURCE notes for you)"
     acct = s.scalar(select(PlatformAccount).where(PlatformAccount.project_id == project.id,
                                                   PlatformAccount.platform.in_(("shopify_hub", "wordpress_hub")),
                                                   PlatformAccount.active.is_(True)))
@@ -380,7 +397,7 @@ def push_draft(s: Session, item: ContentItem, live: bool | None = None) -> tuple
             public = (acct.data or {}).get("public_url", "").rstrip("/") or f"https://{project.domain}"
             item.published_url = f"{public}/blogs/{blog['handle']}/{a['handle']}" if live else f"{site}/admin/articles/{a['id']}"
             _after_push(s, project, item, live)
-            return True, f"{'Published' if live else 'Draft created'} on Shopify ({blog['handle']})"
+            return True, f"{'Published' if live else 'Draft created'} on Shopify ({blog['handle']}){held}"
         auth = (creds.get("username", ""), creds.get("password", ""))
         r = c.post(f"{site}/wp-json/wp/v2/posts", auth=auth, json={
             "title": item.title, "content": html, "status": "publish" if live else "draft", "slug": meta.get("slug") or "",
@@ -389,7 +406,7 @@ def push_draft(s: Session, item: ContentItem, live: bool | None = None) -> tuple
             return False, f"WordPress {r.status_code}: {r.text[:200]}"
         item.published_url = r.json().get("link", "")
         _after_push(s, project, item, live)
-        return True, f"{'Published' if live else 'Draft created'} on WordPress"
+        return True, f"{'Published' if live else 'Draft created'} on WordPress{held}"
 
 
 def _after_push(s: Session, project: Project, item: ContentItem, live: bool) -> None:
