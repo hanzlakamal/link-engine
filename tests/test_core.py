@@ -1131,3 +1131,14 @@ def test_traffic_native_scan_and_actions(monkeypatch):
             assert "GiftIdeas" in s.get(Project, pid).settings["social"]["blocked_subreddits"]
             assert s.get(TrafficItem, iid).status == "skipped"
         assert "Answers to post" in cl.get(f"/p/{pid}").text
+
+
+def test_traffic_reddit_via_google():
+    from app import traffic
+
+    items = traffic._reddit_items([
+        {"type": "organic", "url": "https://www.reddit.com/r/GiftIdeas/comments/1abc2d/need_a_gag_gift/", "title": "Need a gag gift : r/GiftIdeas - Reddit",
+         "description": "Looking for something under $25", "timestamp": "2026-11-28 10:00:00 +00:00"},
+        {"type": "organic", "url": "https://www.reddit.com/r/GiftIdeas/", "title": "r/GiftIdeas"}])
+    assert len(items) == 1 and items[0]["id"] == "reddit_1abc2d" and items[0]["sub"] == "GiftIdeas"
+    assert items[0]["title"] == "Need a gag gift" and items[0]["via"] == "google" and items[0]["created"].year == 2026

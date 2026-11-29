@@ -1,4 +1,5 @@
-"""Traffic section engine (ported from social_engine/, now native): finds Reddit threads and Quora questions where
+"""Traffic section engine (ported from social_engine/, now native, no Telegram): finds Reddit threads (through Google,
+since Reddit closed its free feeds) and Quora questions where
 people ask for what the project offers, Claude triages them and drafts a genuinely helpful answer. A human posts it
 (Reddit and Quora ban automated posting) and clicks "Posted it".
 
@@ -60,12 +61,51 @@ def _rss(c: httpx.Client, path: str) -> list[dict]:
     return parse_atom(r.text)
 
 
+def _serp(c: httpx.Client, keyword: str, recency: str = "w") -> list[dict]:
+    """Google results via DataForSEO (~$0.002/query). recency: d = past day, w = past week."""
+    from app.config import get_settings
+
+    st = get_settings()
+    if not (st.dataforseo_login and st.dataforseo_password):
+        raise RuntimeError("DataForSEO login not set (Global settings): needed to find Reddit threads and Quora questions")
+    r = c.post("https://api.dataforseo.com/v3/serp/google/organic/live/regular", auth=(st.dataforseo_login, st.dataforseo_password),
+               json=[{"keyword": keyword, "location_code": 2840, "language_code": "en", "depth": 20,
+                      **({"search_param": f"&tbs=qdr:{recency}"} if recency else {})}])
+    if r.status_code >= 300:
+        raise RuntimeError(f"DataForSEO {r.status_code}")
+    return [it for it in ((((r.json().get("tasks") or [{}])[0].get("result") or [{}])[0].get("items")) or []) if it.get("type") == "organic"]
+
+
+REDDIT_POST = re.compile(r"reddit\.com/r/([A-Za-z0-9_]+)/comments/([a-z0-9]+)", re.I)
+
+
+def _reddit_items(results: list[dict]) -> list[dict]:
+    """Reddit has closed its free public feeds, so threads are found through Google (title + snippet)."""
+    out = {}
+    for it in results:
+        m = REDDIT_POST.search(it.get("url") or "")
+        if not m:
+            continue
+        sub, pid = m.group(1), m.group(2)
+        created = dt.datetime.now(dt.timezone.utc)
+        if it.get("timestamp"):
+            try:
+                created = dt.datetime.fromisoformat(it["timestamp"].replace(" +00:00", "+00:00").replace(" ", "T"))
+            except ValueError:
+                pass
+        out[pid] = {"id": f"reddit_{pid}", "source": "reddit", "sub": sub, "url": f"https://www.reddit.com/r/{sub}/comments/{pid}/",
+                    "title": re.sub(r"\s*[:|-]\s*r/\w+\s*-?\s*Reddit$|\s*-\s*Reddit$", "", it.get("title") or "").strip(),
+                    "body": (it.get("description") or "")[:1000], "created": created, "comments": 0, "locked": False, "over18": False,
+                    "via": "google"}
+    return list(out.values())
+
+
 def reddit_search(c, q):
-    return _rss(c, f"/search.rss?q={quote(q)}&sort=new&t=day")
+    return _reddit_items(_serp(c, f"site:reddit.com {q}", "w"))
 
 
 def reddit_new(c, sub):
-    return _rss(c, f"/r/{quote(sub)}/new.rss")
+    return _reddit_items(_serp(c, f"site:reddit.com/r/{sub}", "d"))
 
 
 def subreddit_rules(s: Session, c: httpx.Client, sub: str) -> str:
@@ -221,7 +261,8 @@ def scan(s: Session, project: Project) -> dict:
             s.add(TrafficSeen(project_id=project.id, thread_id=t["id"]))
             if t["locked"] or t["over18"] or t["comments"] > cfg["maxComments"]:
                 continue
-            if t["source"] != "quora" and (now - t["created"]).total_seconds() > cfg["maxAgeHours"] * 3600:
+            max_age = cfg["maxAgeHours"] * 3600 if t.get("via") != "google" else 7 * 86400  # Google finds threads a little later
+            if t["source"] != "quora" and (now - t["created"]).total_seconds() > max_age:
                 continue
             if reject and reject.search(t["title"] + " " + t.get("body", "")):
                 continue
