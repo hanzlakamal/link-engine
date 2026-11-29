@@ -738,46 +738,6 @@ def test_social_scan_route_exists():
         assert r.status_code == 303  # no engine connected -> back to overview, no "Unknown job"
 
 
-def test_social_inbox_lists_items_and_credits_posted(monkeypatch):
-    from fastapi.testclient import TestClient
-
-    from app import social
-    from app.main import app
-    from app.models import ContentItem, PlatformAccount
-
-    calls = []
-
-    def fake_call(acct, method, path, payload=None):
-        calls.append((method, path, payload))
-        if path.startswith("/api/items?"):
-            return {"total": 1, "items": [{"id": "reddit_q1", "source": "reddit", "sub": "gifts", "title": "Gift for dad?",
-                                           "url": "https://reddit.com/r/gifts/q1", "draft": "Try a funny tee", "status": "pending",
-                                           "withLink": True, "why": "asks for gift"}]}
-        if path == "/api/stats":
-            return {"brand": "Inbox Co", "byStatus": {"pending": 1}, "approved": 0, "seen": 9}
-        return {"id": "reddit_q1", "status": "posted", "draft": "Try a funny tee"}
-
-    monkeypatch.setattr(social, "call", fake_call)
-    with TestClient(app) as c:
-        c.post("/login", data={"email": "admin@test.com", "password": "pw"})
-        c.post("/projects", data={"name": "Inbox", "domain": "inbox-test.com"})
-        pid = [x for x in c.get("/api/projects").json() if x["domain"] == "inbox-test.com"][0]["id"]
-        assert "isn't connected" in c.get(f"/p/{pid}/social").text
-        with session_scope() as s:
-            s.add(PlatformAccount(project_id=pid, platform="social_engine", data={"site_url": "http://x.railway.internal:8080"}))
-        html = c.get(f"/p/{pid}/social").text
-        assert "Gift for dad?" in html and "Posted it" in html and "Inbox Co" in html
-        r = c.post(f"/p/{pid}/social/items/reddit_q1/posted", data={
-            "draft": "Try a funny tee", "title": "Gift for dad?", "thread_url": "https://reddit.com/r/gifts/q1",
-            "source": "reddit", "with_link": "1", "comment_url": "https://reddit.com/r/gifts/q1/c9"})
-        assert r.status_code == 200
-        assert ("POST", "/api/items/reddit_q1/posted", {"by": "admin@test.com", "draft": "Try a funny tee"}) in calls
-        with session_scope() as s:
-            it = s.scalar(select(ContentItem).where(ContentItem.project_id == pid, ContentItem.channel == "reddit"))
-            assert it.status == "published" and it.published_url.endswith("/c9") and it.published_by is not None
-        assert c.post(f"/p/{pid}/social/items/bad id/posted").status_code in (404, 422)
-
-
 def test_ai_teammate_guardrails_and_briefing(monkeypatch):
     from types import SimpleNamespace as N
 
@@ -862,31 +822,6 @@ def test_ai_teammate_approves_clean_email_when_sender_ready(monkeypatch):
         out = agent.run(s, p)
         assert out["approved"] == 1 and it.status == "approved" and it.approved_by is not None
         assert s.scalar(select(Job).where(Job.type == "publish_content", Job.project_id == p.id)) is not None
-
-
-def test_banned_here_blocks_subreddit(monkeypatch):
-    from fastapi.testclient import TestClient
-
-    from app import social
-    from app.main import app
-    from app.models import PlatformAccount
-
-    sent = []
-    monkeypatch.setattr(social, "call", lambda acct, m, path, payload=None: sent.append((m, path, payload)) or {})
-    with TestClient(app) as c:
-        c.post("/login", data={"email": "admin@test.com", "password": "pw"})
-        c.post("/projects", data={"name": "Ban", "domain": "ban-test.com"})
-        pid = [x for x in c.get("/api/projects").json() if x["domain"] == "ban-test.com"][0]["id"]
-        with session_scope() as s:
-            s.add(PlatformAccount(project_id=pid, platform="social_engine", data={"site_url": "http://b.railway.internal:8080"}))
-            s.get(Project, pid).settings = {"social": {"subreddits": ["GiftIdeas", "gifts"]}}
-        c.post(f"/p/{pid}/social/items/reddit_x/banned", data={"source": "reddit", "subreddit": "GiftIdeas"})
-        with session_scope() as s:
-            sc = s.get(Project, pid).settings["social"]
-            assert sc["blocked_subreddits"] == ["GiftIdeas"] and sc["subreddits"] == ["gifts"]
-        pushed = [p for m, path, p in sent if path == "/api/config"][0]
-        assert pushed["blockedSubreddits"] == ["GiftIdeas"]
-        assert ("POST", "/api/items/reddit_x/skip", {"by": "admin@test.com"}) in sent
 
 
 def test_import_link_profiles_between_projects():
@@ -1135,3 +1070,64 @@ def test_content_stock_images(monkeypatch):
     assert "write alt text" in out  # instruction note left for strip_needs()
     out2, f2, ids2 = images.fill(md, key="", used=set())
     assert out2 == md and f2 is None and ids2 == []  # no key: nothing changes
+
+
+
+def test_traffic_native_scan_and_actions(monkeypatch):
+    """Phase 5: native Traffic engine: collect -> prefilter -> triage -> draft; inbox actions; Banned here; link every Nth."""
+    import datetime as dt
+
+    from fastapi.testclient import TestClient
+
+    from app import ai, traffic
+    from app.main import app
+    from app.models import ContentItem, TrafficItem
+
+    now = dt.datetime.now(dt.timezone.utc)
+    threads = [
+        {"id": "reddit_a", "source": "reddit", "sub": "GiftIdeas", "title": "Need a funny gift for my coworker", "body": "under $25",
+         "url": "https://reddit.com/a", "created": now, "comments": 2, "locked": False, "over18": False},
+        {"id": "reddit_b", "source": "reddit", "sub": "GiftIdeas", "title": "Old thread", "body": "", "url": "https://reddit.com/b",
+         "created": now - dt.timedelta(days=3), "comments": 0, "locked": False, "over18": False},
+        {"id": "reddit_c", "source": "reddit", "sub": "Banned", "title": "blocked sub", "body": "", "url": "https://reddit.com/c",
+         "created": now, "comments": 0, "locked": False, "over18": False},
+        {"id": "reddit_d", "source": "reddit", "sub": "GiftIdeas", "title": "casino gift", "body": "", "url": "https://reddit.com/d",
+         "created": now, "comments": 0, "locked": False, "over18": False}]
+    monkeypatch.setattr(traffic, "reddit_search", lambda c, q: threads)
+    monkeypatch.setattr(traffic, "reddit_new", lambda c, sub: [])
+    monkeypatch.setattr(traffic, "quora_search", lambda c, q: [])
+    monkeypatch.setattr(traffic, "subreddit_rules", lambda s, c, sub: "Be nice")
+    monkeypatch.setattr(traffic.time, "sleep", lambda x: None)
+    monkeypatch.setattr(ai, "complete_json", lambda *a, **k: {"relevant": True, "live_problem": True, "us_likely": True, "category": "gifts",
+                                                              "reject_reason": "", "link_ok": True, "page": "/gifts", "why": "asks for gifts"})
+    monkeypatch.setattr(ai, "complete", lambda prompt, system="", **k: "Try a funny mug." + (" link" if "utm_source" in system else ""))
+    with TestClient(app) as cl:
+        cl.post("/login", data={"email": "admin@test.com", "password": "pw"})
+        cl.post("/projects", data={"name": "Tr", "domain": "tr-test.com"})
+        pid = [x for x in cl.get("/api/projects").json() if x["domain"] == "tr-test.com"][0]["id"]
+        with session_scope() as s:
+            s.get(Project, pid).settings = {"social": {"queries": ["funny gift"], "blocked_subreddits": ["Banned"],
+                                                       "reject_topics": ["casino"], "pages": ["/gifts"], "quora": False, "link_every_nth": 1}}
+        with session_scope() as s:
+            res = traffic.scan(s, s.get(Project, pid))
+            assert (res["found"], res["fresh"], res["drafts"]) == (4, 1, 1), res
+        with session_scope() as s:
+            assert traffic.scan(s, s.get(Project, pid))["drafts"] == 0  # seen threads are never scored twice
+            it = s.scalar(select(TrafficItem).where(TrafficItem.project_id == pid))
+            iid = it.id
+            assert it.with_link and "link" in it.draft and it.category == "gifts"
+        page = cl.get(f"/p/{pid}/social").text
+        assert "Need a funny gift for my coworker" in page and "Posted it" in page
+        cl.post(f"/p/{pid}/social/items/{iid}/toggle", data={})
+        cl.post(f"/p/{pid}/social/items/{iid}/posted", data={"draft": "Edited answer", "comment_url": "https://reddit.com/a/c1"})
+        with session_scope() as s:
+            it = s.get(TrafficItem, iid)
+            assert it.status == "posted" and it.draft == "Edited answer" and not it.with_link
+            ci = s.scalar(select(ContentItem).where(ContentItem.project_id == pid, ContentItem.content_type == "answer"))
+            assert ci.published_url == "https://reddit.com/a/c1"
+            it.status = "pending"
+        cl.post(f"/p/{pid}/social/items/{iid}/banned", data={"subreddit": "GiftIdeas"})
+        with session_scope() as s:
+            assert "GiftIdeas" in s.get(Project, pid).settings["social"]["blocked_subreddits"]
+            assert s.get(TrafficItem, iid).status == "skipped"
+        assert "Answers to post" in cl.get(f"/p/{pid}").text

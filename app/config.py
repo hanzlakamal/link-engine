@@ -225,7 +225,8 @@ DEFAULTS: dict = {
         "brand_offer": "", "relevant": "", "looking_now": "", "persona": "", "rules": "", "link_line": "",
         "queries": [], "subreddits": [], "avoid_subreddits": [], "blocked_subreddits": [], "reject_topics": [], "pages": [],
         "quora": True, "quora_queries": [],
-        "link_every_nth": 3, "max_drafts_per_scan": 5, "max_age_hours": 24,
+        "link_every_nth": 3, "max_drafts_per_scan": 5, "max_age_hours": 24, "max_comments": 40,
+        "auto_scan": False, "scan_every_min": 120,  # Traffic autopilot: scan on a schedule (runs inside the platform)
     },
 }
 

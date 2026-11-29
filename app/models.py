@@ -355,3 +355,38 @@ class Headline(Base):
     content_item_id: Mapped[int | None] = mapped_column(ForeignKey("content_items.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class TrafficItem(Base):
+    """A Reddit thread / Quora question worth answering, with a drafted reply (Traffic section)."""
+
+    __tablename__ = "traffic_items"
+    __table_args__ = (UniqueConstraint("project_id", "thread_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    thread_id: Mapped[str] = mapped_column(String(120))  # reddit_<id> | quora_<slug>
+    source: Mapped[str] = mapped_column(String(20), default="reddit")
+    sub: Mapped[str] = mapped_column(String(80), default="")
+    title: Mapped[str] = mapped_column(Text, default="")
+    body: Mapped[str] = mapped_column(Text, default="")
+    url: Mapped[str] = mapped_column(Text, default="")
+    category: Mapped[str] = mapped_column(String(60), default="")
+    page: Mapped[str] = mapped_column(Text, default="")  # our page to link (path)
+    why: Mapped[str] = mapped_column(Text, default="")
+    with_link: Mapped[bool] = mapped_column(Boolean, default=False)
+    draft: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(20), default="pending", index=True)  # pending | posted | skipped
+    by: Mapped[str] = mapped_column(String(120), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class TrafficSeen(Base):
+    """Threads already looked at per project (never scored twice). Pruned after 14 days."""
+
+    __tablename__ = "traffic_seen"
+    __table_args__ = (UniqueConstraint("project_id", "thread_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    thread_id: Mapped[str] = mapped_column(String(120))
+    seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)

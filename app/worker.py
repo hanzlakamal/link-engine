@@ -472,6 +472,16 @@ def _content_push(s, project, payload):
     return {"ok": ok, "message": msg}
 
 
+@job("traffic_scan")
+def _traffic_scan(s, project, payload):
+    from app import traffic
+
+    res = traffic.scan(s, project)
+    pipeline.event(s, project.id, f"Traffic scan: {res['found']} threads found, {res['fresh']} new, {res['drafts']} answers drafted"
+                   + (f" · issues: {'; '.join(res['errors'])}" if res["errors"] else ""), "action" if res["drafts"] else "info")
+    return res
+
+
 @job("check_links")
 def _check_links(s, project, payload):
     """Link monitor: is each earned link still there, and is it dofollow?"""
@@ -670,6 +680,25 @@ def run_one() -> bool:
         s.close()
 
 
+def traffic_tick(s) -> int:
+    """Traffic autopilot: projects with Social & Community auto_scan on get a scan every scan_every_min."""
+    from app.modules import platform_cfg
+
+    n = 0
+    for p in s.scalars(select(Project)):
+        sc = project_cfg(p).get("social", {})
+        if "traffic" not in platform_cfg(p)["modules"] or not sc.get("auto_scan") or not (sc.get("queries") or sc.get("subreddits")):
+            continue
+        last = s.scalar(select(Job.created_at).where(Job.project_id == p.id, Job.type == "traffic_scan").order_by(Job.id.desc()).limit(1))
+        if last is not None:
+            last = last if last.tzinfo else last.replace(tzinfo=__import__("datetime").timezone.utc)
+            if utcnow() - last < timedelta(minutes=int(sc.get("scan_every_min") or 120)):
+                continue
+        enqueue(s, "traffic_scan", p.id)
+        n += 1
+    return n
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     load_plugins()
@@ -683,7 +712,7 @@ def main() -> None:
                 from app import content
 
                 with SessionLocal() as s:
-                    if content.tick(s, enqueue):
+                    if content.tick(s, enqueue) + traffic_tick(s):
                         s.commit()
             except Exception:  # noqa: BLE001
                 log.exception("content tick failed")

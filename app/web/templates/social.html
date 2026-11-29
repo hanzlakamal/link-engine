@@ -5,7 +5,7 @@
 (URL <code>http://social-&lt;brand&gt;.railway.internal:8080</code> + its ENGINE_API_TOKEN). Then Reddit and Quora drafts appear here.</p></div>
 {% else %}
 <div class="row" style="margin-bottom:8px">
-<b>{{ stats.brand or p.name }}</b> <small>Reddit{{ ' + Quora' if stats.quora else '' }}{{ ' · Telegram alerts on' if stats.telegram else '' }} · {{ stats.approved or 0 }} answers posted · {{ stats.seen or 0 }} threads seen</small>
+<b>{{ stats.brand or p.name }}</b> <small>Reddit{{ ' + Quora' if stats.quora else '' }} · {{ stats.approved or 0 }} answers posted · {{ stats.seen or 0 }} threads checked · auto-scan {{ 'every ' ~ every ~ ' min' if auto else 'off' }}</small>
 <span style="flex:1"></span>
 <form method="post" action="/p/{{ p.id }}/social/scan" class="inline"><button class="primary" {{ 'disabled' if stats.scanning }}>{{ 'Scanning… refresh in a minute' if stats.scanning or request.query_params.get('scanning') else 'Scan now' }}</button></form>
 <a class="btn" href="/p/{{ p.id }}/settings#social">Edit targets</a></div>

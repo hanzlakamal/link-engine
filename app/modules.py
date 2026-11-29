@@ -26,7 +26,7 @@ MODULES: dict[str, dict] = {
     "pr": {"label": "PR", "goal": "Editorial links and press: journalists, link gap, gift guides",
            "tabs": [("opportunities", "Targets"), ("outreach", "Outreach")]},
     "traffic": {"label": "Traffic", "goal": "Visitors from communities: Reddit, Quora, Pinterest",
-                "tabs": [("social", "Community")]},
+                "tabs": [("social", "Community"), ("queue?show=pins", "Pinterest")]},
     "content": {"label": "Content", "goal": "Weekly articles on the site that rank (drafts only, a human publishes)",
                 "tabs": [("content", "This week"), ("content/drafts", "Drafts"), ("content/knowledge", "Knowledge")]},
     "outbound": {"label": "Outbound", "goal": "Installs and sales from proof-based cold email", "tabs": [],
@@ -147,22 +147,23 @@ def _pr(db: Session, p: Project, _key: str) -> dict:
 
 
 def _traffic(db: Session, p: Project, _key: str) -> dict:
-    acct = db.scalar(select(PlatformAccount).where(PlatformAccount.project_id == p.id, PlatformAccount.platform == "social_engine",
-                                                   PlatformAccount.active.is_(True)))
-    if acct is None:
-        return {"health": "amber", "headline": ("Drafts waiting", 0), "stats": [],
-                "needs": ["Community engine not connected (Accounts > social_engine)."]}
-    from app import social
+    from app import traffic
 
-    s = social.call(acct, "GET", "/api/stats") or {}
-    if s.get("error"):
-        return {"health": "red", "headline": ("Drafts waiting", 0), "stats": [], "needs": [f"Community engine unreachable: {s['error']}"]}
-    by = s.get("byStatus") or {}
+    st = traffic.stats(db, p.id)
+    by = st["byStatus"]
     pending = int(by.get("pending", 0))
-    needs = [f"{pending} Reddit/Quora drafts to post or skip (Community)."] if pending else []
-    return {"health": "amber" if pending else "green", "headline": ("Drafts waiting", pending),
-            "stats": [("Posted", int(by.get("posted", 0))), ("Approved", s.get("approved", 0)), ("Threads seen", s.get("seen", 0))],
-            "needs": needs}
+    sc = project_cfg(p).get("social", {})
+    needs = []
+    if not (sc.get("queries") or sc.get("subreddits")):
+        needs.append(("red", "No search phrases or subreddits yet (Settings > Social & Community, or 'Suggest targets')."))
+    if pending:
+        needs.append(("amber", f"{pending} Reddit/Quora answers drafted: post them yourself, then click Posted it (Community)."))
+    if not sc.get("auto_scan"):
+        needs.append(("amber", "Auto-scan is off: new threads are only found when you click Scan now."))
+    health, texts = _health(needs)
+    return {"health": health, "headline": ("Answers to post", pending),
+            "stats": [("Posted", int(by.get("posted", 0))), ("Skipped", int(by.get("skipped", 0))), ("Threads checked (14d)", st["seen"])],
+            "needs": texts}
 
 
 def _content(db: Session, p: Project, _key: str) -> dict:

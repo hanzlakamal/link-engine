@@ -512,7 +512,7 @@ def queue_page(pid: int, request: Request, page: int = 1, show: str = "", view: 
     kit_opps = [o for o in kit_all if o.status != "done"]
     kit_done = [o for o in kit_all if o.status == "done"]
     return templates.TemplateResponse(request, "queue.html", {
-        "p": p, "items": items, "tab": "queue", "pager": pager, "show": show, "view": view, "views": QUEUE_VIEWS,
+        "p": p, "items": items, "tab": "queue?show=pins" if show == "pins" else "queue", "pager": pager, "show": show, "view": view, "views": QUEUE_VIEWS,
         "counts": counts, "moved": moved, "search": search, "links": links,
         "pin_counts": dict(db.execute(select(ContentItem.status, func.count()).where(
             ContentItem.project_id == pid, ContentItem.channel == "pinterest").group_by(ContentItem.status)).all()),
@@ -675,72 +675,87 @@ def social_engine_call(acct, method: str, path: str, payload: dict | None = None
 @app.get("/p/{pid}/social", response_class=HTMLResponse)
 def social_page(pid: int, request: Request, status: str = "pending", source: str = "", page: int = 1,
                 db: Session = Depends(get_db)):
-    from app import social
+    """Traffic > Community: Reddit/Quora threads with drafted answers (native engine, app/traffic.py)."""
+    from app import traffic
+    from app.models import TrafficItem
 
     p = _project(db, pid)
-    acct = _social_engine(db, pid)
-    data, stats = {"items": [], "total": 0}, None
-    if acct:
-        from urllib.parse import urlencode
-
-        page = max(1, page)
-        qs = urlencode({"status": status, "source": source, "limit": PER_PAGE, "offset": (page - 1) * PER_PAGE})
-        data = social.call(acct, "GET", f"/api/items?{qs}")
-        stats = social.call(acct, "GET", "/api/stats")
-    pager = {"page": page, "pages": max(1, -(-int(data.get("total") or 0) // PER_PAGE)), "total": data.get("total") or 0}
+    q = select(TrafficItem).where(TrafficItem.project_id == pid)
+    if status != "all":
+        q = q.where(TrafficItem.status == status)
+    if source:
+        q = q.where(TrafficItem.source == source)
+    rows, pager = paginate(q.order_by(TrafficItem.created_at.desc()), page, db)
+    items = [{"id": r.id, "source": r.source, "sub": r.sub, "title": r.title, "body": r.body, "url": r.url, "category": r.category,
+              "why": r.why, "withLink": r.with_link, "draft": r.draft, "status": r.status, "by": r.by,
+              "found": r.created_at.isoformat(), "updated": r.updated_at.isoformat() if r.updated_at else ""} for r in rows]
+    st = traffic.stats(db, pid)
+    sc = project_cfg(p).get("social", {})
+    st.update({"brand": project_cfg(p).get("business", {}).get("business_name") or p.name, "quora": bool(sc.get("quora", True)),
+               "scanning": bool(db.scalar(select(Job.id).where(Job.project_id == pid, Job.type == "traffic_scan",
+                                                              Job.status.in_(("queued", "running"))).limit(1)))})
     return templates.TemplateResponse(request, "social.html", {
-        "p": p, "tab": "social", "acct": acct, "items": data.get("items") or [], "error": data.get("error"),
-        "stats": stats or {}, "status": status, "source": source, "pager": pager,
+        "p": p, "tab": "social", "acct": True, "items": items, "error": None, "stats": st, "status": status, "source": source,
+        "pager": pager, "auto": bool(sc.get("auto_scan")), "every": sc.get("scan_every_min", 120),
         "qs": f"&status={status}" + (f"&source={source}" if source else "")})
 
 
 @app.post("/p/{pid}/social/items/{iid}/{action}")
-def social_item(pid: int, iid: str, action: str, request: Request, draft: str = Form(""), comment_url: str = Form(""),
-                title: str = Form(""), thread_url: str = Form(""), source: str = Form(""), with_link: str = Form(""),
+def social_item(pid: int, iid: int, action: str, request: Request, draft: str = Form(""), comment_url: str = Form(""),
                 back: str = Form(""), subreddit: str = Form(""), db: Session = Depends(get_db)):
-    """Inbox actions go to the engine; 'posted' is also recorded here so it's credited to the person."""
-    from app import social
+    """Community actions (native). 'posted' is credited to the person and tracked as content + earned link."""
+    from app import traffic
+    from app.models import TrafficItem
 
-    if action == "banned":  # block this subreddit for good and skip the draft
-        p = _project(db, pid)
+    p = _project(db, pid)
+    it = db.get(TrafficItem, iid)
+    if it is None or it.project_id != pid:
+        raise HTTPException(404)
+    u = me(request)
+    dest = back if back.startswith(f"/p/{pid}/social") else f"/p/{pid}/social"
+    if draft.strip() and action in ("edit", "posted"):
+        it.draft = draft.strip()
+    if action == "banned":
         sc = dict((p.settings or {}).get("social") or {})
-        sub_name = re.sub(r"[^A-Za-z0-9_]", "", subreddit)[:50]
+        sub_name = re.sub(r"[^A-Za-z0-9_]", "", subreddit or it.sub)[:50]
         if sub_name and sub_name.lower() not in {b.lower() for b in sc.get("blocked_subreddits", [])}:
             sc["blocked_subreddits"] = [*sc.get("blocked_subreddits", []), sub_name]
             sc["subreddits"] = [x for x in sc.get("subreddits", []) if x.lower() != sub_name.lower()]
             p.settings = {**(p.settings or {}), "social": sc}
-            audit(db, me(request).id, f"Blocked r/{sub_name} for social answers", pid)
-            db.commit()
-        acct = _social_engine(db, pid)
-        if acct:
-            from app import social
-
-            social.push(db, p)
-            social.call(acct, "POST", f"/api/items/{iid}/skip", {"by": me(request).email})
-        return RedirectResponse(back if back.startswith(f"/p/{pid}/social") else f"/p/{pid}/social", status_code=303)
-    if action not in ("posted", "skip", "redraft", "toggle", "restore", "edit") or not re.fullmatch(r"[A-Za-z0-9_\-]{1,120}", iid):
-        raise HTTPException(404)
-    acct = _social_engine(db, pid)
-    if not acct:
-        raise HTTPException(400, "Social engine not connected (Accounts tab)")
-    u = me(request)
-    res = social.call(acct, "POST", f"/api/items/{iid}/{action}", {"by": u.email, "draft": draft})
-    if res.get("error"):
-        raise HTTPException(400, f"Engine: {res['error']}")
-    if action == "posted":
+            audit(db, u.id, f"Blocked r/{sub_name} for social answers", pid)
+        it.status, it.by = "skipped", u.email
+    elif action == "skip":
+        it.status, it.by = "skipped", u.email
+    elif action == "restore":
+        it.status = "pending"
+    elif action in ("redraft", "toggle"):
+        if action == "toggle":
+            it.with_link = not it.with_link
+        traffic.redraft(db, p, it)
+    elif action == "posted":
+        it.status, it.by = "posted", u.email
         comment_url = comment_url.strip()
-        live = comment_url if comment_url.startswith(("https://", "http://")) else thread_url
-        db.add(ContentItem(project_id=pid, channel=source or "reddit", content_type="answer", title=title[:500],
-                           body=draft or res.get("draft", ""), status="published", published_url=live, published_by=u.id,
-                           approved_by=u.id, created_by=u.id, target_url=thread_url,
-                           data={"social_id": iid, "thread": thread_url, "with_link": bool(with_link)}))
-        if comment_url.startswith(("https://", "http://")) and with_link:
-            _add_earned_link(db, pid, comment_url, "", "social", u.id)  # track the answer that carries our link
-        db.add(Event(project_id=pid, user_id=u.id, level="win",
-                     message=f"{u.name or u.email} posted a {source or 'reddit'} answer: {title[:80]}"))
-        db.commit()
-    dest = back if back.startswith(f"/p/{pid}/social") else f"/p/{pid}/social"
+        live = comment_url if comment_url.startswith(("https://", "http://")) else it.url
+        db.add(ContentItem(project_id=pid, channel=it.source or "reddit", content_type="answer", title=it.title[:500],
+                           body=it.draft, status="published", published_url=live, published_by=u.id, approved_by=u.id,
+                           created_by=u.id, target_url=it.url, data={"traffic_id": it.id, "thread": it.url, "with_link": it.with_link}))
+        if comment_url.startswith(("https://", "http://")) and it.with_link:
+            _add_earned_link(db, pid, comment_url, "", "social", u.id)
+        db.add(Event(project_id=pid, user_id=u.id, level="win", message=f"{u.name or u.email} posted a {it.source} answer: {it.title[:80]}"))
+    elif action != "edit":
+        raise HTTPException(404)
+    db.commit()
     return RedirectResponse(dest, status_code=303)
+
+
+@app.post("/p/{pid}/social/scan")
+def social_scan(pid: int, request: Request, db: Session = Depends(get_db)):
+    _project(db, pid)
+    if not db.scalar(select(Job.id).where(Job.project_id == pid, Job.type == "traffic_scan", Job.status.in_(("queued", "running"))).limit(1)):
+        enqueue(db, "traffic_scan", pid)
+    audit(db, me(request).id, "Traffic scan requested", pid)
+    db.commit()
+    return RedirectResponse(f"/p/{pid}/social?scanning=1", status_code=303)
 
 
 @app.post("/p/{pid}/agent/{action}")
@@ -758,23 +773,6 @@ def agent_action(pid: int, action: str, request: Request, db: Session = Depends(
     elif action not in ("run", "stop"):
         raise HTTPException(404)
     db.commit()
-    return _back(pid)
-
-
-@app.post("/p/{pid}/social/scan")
-def social_scan(pid: int, request: Request, db: Session = Depends(get_db)):
-    from app import social
-
-    acct = _social_engine(db, pid)
-    if acct:
-        social.push(db, _project(db, pid))  # engine always scans with the dashboard's current settings
-        res = social_engine_call(acct, "POST", "/api/scan")
-        if "/social" in (request.headers.get("referer") or ""):
-            audit(db, me(request).id, f"Social engine scan: {res}", pid)
-            db.commit()
-            return RedirectResponse(f"/p/{pid}/social?scanning=1", status_code=303)
-        audit(db, me(request).id, f"Social engine scan: {res}", pid)
-        db.commit()
     return _back(pid)
 
 
