@@ -160,6 +160,12 @@ def _traffic(db: Session, p: Project, _key: str) -> dict:
         needs.append(("amber", f"{pending} Reddit/Quora answers drafted: post them yourself, then click Posted it (Community)."))
     if not sc.get("auto_scan"):
         needs.append(("amber", "Auto-scan is off: new threads are only found when you click Scan now."))
+    from app.models import Job
+
+    last = db.scalar(select(Job).where(Job.project_id == p.id, Job.type == "traffic_scan", Job.status == "done").order_by(Job.id.desc()).limit(1))
+    errs = ((last.result or {}).get("errors") or []) if last else []
+    if errs:
+        needs.append(("red", "Last scan couldn't search: " + errs[0]))
     health, texts = _health(needs)
     return {"health": health, "headline": ("Answers to post", pending),
             "stats": [("Posted", int(by.get("posted", 0))), ("Skipped", int(by.get("skipped", 0))), ("Threads checked (14d)", st["seen"])],

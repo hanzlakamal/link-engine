@@ -62,18 +62,30 @@ def _rss(c: httpx.Client, path: str) -> list[dict]:
 
 
 def _serp(c: httpx.Client, keyword: str, recency: str = "w") -> list[dict]:
-    """Google results via DataForSEO (~$0.002/query). recency: d = past day, w = past week."""
+    """Google-style web results for a site: query. DataForSEO first (~$0.002/query), Brave Search as fallback.
+    recency: d = past day, w = past week. Returns [{url, title, description, timestamp}]. Raises a readable error."""
     from app.config import get_settings
 
     st = get_settings()
-    if not (st.dataforseo_login and st.dataforseo_password):
-        raise RuntimeError("DataForSEO login not set (Global settings): needed to find Reddit threads and Quora questions")
-    r = c.post("https://api.dataforseo.com/v3/serp/google/organic/live/regular", auth=(st.dataforseo_login, st.dataforseo_password),
-               json=[{"keyword": keyword, "location_code": 2840, "language_code": "en", "depth": 20,
-                      **({"search_param": f"&tbs=qdr:{recency}"} if recency else {})}])
-    if r.status_code >= 300:
-        raise RuntimeError(f"DataForSEO {r.status_code}")
-    return [it for it in ((((r.json().get("tasks") or [{}])[0].get("result") or [{}])[0].get("items")) or []) if it.get("type") == "organic"]
+    problems = []
+    if st.dataforseo_login and st.dataforseo_password:
+        r = c.post("https://api.dataforseo.com/v3/serp/google/organic/live/regular", auth=(st.dataforseo_login, st.dataforseo_password),
+                   json=[{"keyword": keyword, "location_code": 2840, "language_code": "en", "depth": 20,
+                          **({"search_param": f"&tbs=qdr:{recency}"} if recency else {})}])
+        task = ((r.json().get("tasks") or [{}])[0]) if r.status_code < 300 else {}
+        if r.status_code < 300 and task.get("status_code") == 20000:
+            items = ((task.get("result") or [{}])[0] or {}).get("items") or []
+            return [{"url": it.get("url"), "title": it.get("title"), "description": it.get("description"), "timestamp": it.get("timestamp")}
+                    for it in items if it.get("type") == "organic"]
+        problems.append(f"DataForSEO: {task.get('status_message') or r.status_code}"[:160])
+    if st.brave_api_key:
+        r = c.get("https://api.search.brave.com/res/v1/web/search", headers={"X-Subscription-Token": st.brave_api_key, "Accept": "application/json"},
+                  params={"q": keyword, "count": 20, **({"freshness": f"p{recency}"} if recency else {})})
+        if r.status_code == 200:
+            return [{"url": x.get("url"), "title": x.get("title"), "description": re.sub(r"<[^>]+>", "", x.get("description") or ""),
+                     "timestamp": x.get("page_age")} for x in r.json().get("web", {}).get("results", [])]
+        problems.append(f"Brave: HTTP {r.status_code}")
+    raise RuntimeError("; ".join(problems) or "No search provider: add a DataForSEO login or a Brave Search key (Global settings)")
 
 
 REDDIT_POST = re.compile(r"reddit\.com/r/([A-Za-z0-9_]+)/comments/([a-z0-9]+)", re.I)
@@ -90,7 +102,8 @@ def _reddit_items(results: list[dict]) -> list[dict]:
         created = dt.datetime.now(dt.timezone.utc)
         if it.get("timestamp"):
             try:
-                created = dt.datetime.fromisoformat(it["timestamp"].replace(" +00:00", "+00:00").replace(" ", "T"))
+                created = dt.datetime.fromisoformat(str(it["timestamp"]).replace(" +00:00", "+00:00").replace(" ", "T").replace("Z", "+00:00"))
+                created = created if created.tzinfo else created.replace(tzinfo=dt.timezone.utc)
             except ValueError:
                 pass
         out[pid] = {"id": f"reddit_{pid}", "source": "reddit", "sub": sub, "url": f"https://www.reddit.com/r/{sub}/comments/{pid}/",
@@ -145,20 +158,10 @@ def quora_question_url(url: str) -> str | None:
 
 
 def quora_search(c: httpx.Client, q: str) -> list[dict]:
-    """Quora has no API: ask Google (DataForSEO SERP, ~$0.002/query) for quora.com questions."""
-    from app.config import get_settings
-
-    st = get_settings()
-    if not (st.dataforseo_login and st.dataforseo_password):
-        return []
-    r = c.post("https://api.dataforseo.com/v3/serp/google/organic/live/regular", auth=(st.dataforseo_login, st.dataforseo_password),
-               json=[{"keyword": f"site:quora.com {q}", "location_code": 2840, "language_code": "en", "depth": 20}])
-    if r.status_code >= 300:
-        raise RuntimeError(f"DataForSEO {r.status_code}")
-    items = (((r.json().get("tasks") or [{}])[0].get("result") or [{}])[0].get("items")) or []
+    """Quora has no API: find quora.com questions through web search."""
     out = {}
-    for it in items:
-        url = quora_question_url(it.get("url") or "") if it.get("type") == "organic" else None
+    for it in _serp(c, f"site:quora.com {q}", ""):
+        url = quora_question_url(it.get("url") or "")
         if not url or url in out:
             continue
         slug = url.rsplit("/", 1)[-1]
