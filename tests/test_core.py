@@ -1142,3 +1142,45 @@ def test_traffic_reddit_via_google():
         {"type": "organic", "url": "https://www.reddit.com/r/GiftIdeas/", "title": "r/GiftIdeas"}])
     assert len(items) == 1 and items[0]["id"] == "reddit_1abc2d" and items[0]["sub"] == "GiftIdeas"
     assert items[0]["title"] == "Need a gag gift" and items[0]["via"] == "google" and items[0]["created"].year == 2026
+
+
+def test_pr_section(monkeypatch):
+    """Phase 6: author extraction, email guessing, journalist list, story, pitch draft, approve -> send job; pages render."""
+    from fastapi.testclient import TestClient
+
+    from app import ai, pr
+    from app.main import app
+    from app.models import Contact, ContentItem, Job, PRStory
+
+    page = ('<html><head><meta property="og:site_name" content="Modern Retail"><script type="application/ld+json">'
+            '{"@type":"NewsArticle","author":{"@type":"Person","name":"Jane Doe","url":"/author/jane"}}</script></head>'
+            '<body>by Jane <a href="mailto:jane.doe@modernretail.co">mail</a></body></html>')
+    a = pr.extract_author(page, "https://www.modernretail.co/x/article")
+    assert a == {"name": "Jane Doe", "author_url": "https://www.modernretail.co/author/jane", "outlet": "Modern Retail",
+                 "emails": ["jane.doe@modernretail.co"]}
+    assert pr.guess_emails("Jane Q. Doe", "site.com")[0] == "jane.doe@site.com"
+    monkeypatch.setattr(ai, "complete_json", lambda *a, **k: {"subject": "Data on pre-consent pixels", "body": "Hi Jane, ..."})
+    with TestClient(app) as cl:
+        cl.post("/login", data={"email": "admin@test.com", "password": "pw"})
+        cl.post("/projects", data={"name": "Cleanload", "domain": "cleanload.app", "type": "saas"})
+        pid = [x for x in cl.get("/api/projects").json() if x["domain"] == "cleanload.app"][0]["id"]
+        cl.post(f"/p/{pid}/platform", data={"m_pr": "on", "focus": "pr"})
+        cl.post(f"/p/{pid}/pr/do/settings", data={"topics": "CIPA lawsuit pixel\ncookie consent ecommerce", "news_watch": "on"})
+        with session_scope() as s:
+            p = s.get(Project, pid)
+            assert pr.settings(p)["topics"] == ["CIPA lawsuit pixel", "cookie consent ecommerce"]
+            c = pr.add_journalist(s, p, {"url": "https://www.modernretail.co/x/article", "title": "Pixels"}, a, "jane.doe@modernretail.co", "published")
+            st = PRStory(project_id=pid, kind="data", title="61% of stores track before consent", facts="61% ...")
+            s.add(st)
+            s.flush()
+            item = pr.draft_pitch(s, p, c, st)
+            s.flush()
+            assert item.content_type == "pitch" and item.status == "pending_approval" and item.data["story_id"] == st.id
+            iid = item.id
+        for path in ("pr", "pr/journalists", "pr/news"):
+            assert cl.get(f"/p/{pid}/{path}").status_code == 200, path
+        assert "Jane Doe" in cl.get(f"/p/{pid}/pr/journalists").text and "Pitches to approve (1)" in cl.get(f"/p/{pid}/pr/journalists").text
+        cl.post(f"/p/{pid}/pr/do/approve", data={"content_id": iid, "title": "Data on pixels", "body": "Hi Jane"})
+        with session_scope() as s:
+            assert s.get(ContentItem, iid).status == "approved"
+            assert s.scalar(select(Job).where(Job.type == "publish_content", Job.project_id == pid)) is not None

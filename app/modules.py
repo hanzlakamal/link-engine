@@ -15,7 +15,7 @@ from app.config import get_settings, project_cfg
 from app.models import Contact, ContentItem, EarnedLink, Opportunity, PlatformAccount, Project, utcnow
 
 # Opportunity kinds that are relationship work (PR section). Everything else is self-published (Links section).
-PR_KINDS = ("pr_target", "pr_request", "link_gap", "outreach_list", "gift_guide", "blogger_review", "vendor_case_study",
+PR_KINDS = ("pr_target", "pr_request", "pr_journalist", "pr_news", "link_gap", "outreach_list", "gift_guide", "blogger_review", "vendor_case_study",
             "charity", "roundup", "podcast")
 EMAIL_CHANNELS = ("email", "outreach_email")
 
@@ -24,7 +24,8 @@ MODULES: dict[str, dict] = {
               "tabs": [("opportunities", "Opportunities"), ("launch", "Self-publish"), ("queue", "Publishing"),
                        ("links", "Links earned"), ("indexer", "Indexer")]},
     "pr": {"label": "PR", "goal": "Editorial links and press: journalists, link gap, gift guides",
-           "tabs": [("opportunities", "Targets"), ("outreach", "Outreach")]},
+           "tabs": [("pr", "Stories"), ("pr/journalists", "Journalists"), ("pr/news", "News watch"), ("opportunities", "Targets"),
+                    ("outreach", "Outreach")]},
     "traffic": {"label": "Traffic", "goal": "Visitors from communities: Reddit, Quora, Pinterest",
                 "tabs": [("social", "Community"), ("queue?show=pins", "Pinterest")]},
     "content": {"label": "Content", "goal": "Weekly articles on the site that rank (drafts only, a human publishes)",
@@ -140,9 +141,15 @@ def _pr(db: Session, p: Project, _key: str) -> dict:
         needs.append(("amber", f"{to_approve - replies_to_send} pitches waiting for approval (Publishing)."))
     if requests:
         needs.append(("amber", f"{requests} new journalist requests (Targets)."))
+    jr = [c for c in db.scalars(select(Contact).where(Contact.project_id == p.id)) if (c.data or {}).get("kind") == "journalist"]
+    pitches = _n(db, emails.where(ContentItem.content_type == "pitch", ContentItem.status.in_(("draft", "pending_approval"))))
+    if pitches:
+        needs.append(("amber", f"{pitches} journalist pitches to approve (PR > Journalists)."))
+    if not jr:
+        needs.append(("amber", "No journalists yet: PR > Journalists > Find writers."))
     health, texts = _health(needs)
-    return {"health": health, "headline": ("Editorial links", pr_links),
-            "stats": [("Pitches sent (7d)", sent7), ("Replies", replied), ("Journalist requests", requests), ("To approve", to_approve)],
+    return {"health": health, "headline": ("Editorial links", pr_links), "journalists": len(jr),
+            "stats": [("Journalists", len(jr)), ("Pitches sent (7d)", sent7), ("Replies", replied), ("To approve", to_approve)],
             "needs": texts}
 
 

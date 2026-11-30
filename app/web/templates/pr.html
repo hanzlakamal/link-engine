@@ -1,0 +1,65 @@
+{% extends "base.html" %}{% block body %}
+<style>.hl{border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin-bottom:10px}.meta{color:var(--muted);font-size:.9em}
+.prw textarea{width:100%}pre.f{white-space:pre-wrap;background:var(--chip);padding:10px;border-radius:8px;font-size:.88em}</style>
+<div class="prw">
+<div class="card" style="margin-bottom:16px"><div class="row"><b>{{ g.headline[0] }}: {{ g.headline[1] }}</b>
+{% for l,v in g.stats %}<span class="chip">{{ l }}: {{ v }}</span>{% endfor %}<span style="flex:1"></span>
+{% if busy %}<span class="chip action">working: {{ busy|map(attribute='type')|join(', ')|replace('pr_','') }}</span>{% endif %}</div>
+{% if g.needs %}<ul style="margin:8px 0 0">{% for n in g.needs %}<li>{{ n }}</li>{% endfor %}</ul>{% endif %}</div>
+
+{% if view == 'stories' %}
+<div class="grid">
+<div class="card"><h3>Stories worth pitching</h3>
+<form method="post" action="/p/{{ p.id }}/pr/do/research" class="inline"><button class="primary" title="Turns App Promoter's audit data into a data story">Build data story from our audits</button></form>
+{% for st in stories %}<div class="hl"><b>{{ st.title }}</b> <span class="chip">{{ st.kind }}</span>
+<div class="meta">{{ st.angle }}</div>{% if st.asset_url %}<div class="meta">Asset: <a href="{{ st.asset_url }}" target="_blank" rel="noopener">{{ st.asset_url }}</a></div>{% endif %}
+<details><summary class="meta">Facts the pitch may use</summary><pre class="f">{{ st.facts }}</pre></details>
+<form method="post" action="/p/{{ p.id }}/pr/do/archive" class="inline"><input type="hidden" name="story_id" value="{{ st.id }}"><button>Archive</button></form></div>
+{% else %}<p class="muted">No stories yet. Build one from data, or add one below.</p>{% endfor %}
+<details><summary>Add a story by hand (asset, announcement)</summary><form method="post" action="/p/{{ p.id }}/pr/do/story">
+<p><select name="kind"><option value="asset">Linkable asset</option><option value="announcement">Announcement</option><option value="data">Data</option></select>
+<input name="title" placeholder="Headline" style="width:70%" required></p><p><input name="asset_url" placeholder="URL of the asset (optional)" style="width:100%"></p>
+<p><textarea name="angle" rows="2" placeholder="Angle: why the journalist's readers care"></textarea></p>
+<p><textarea name="facts" rows="5" placeholder="Facts the pitch may use (only true, checkable facts)"></textarea></p><button class="primary">Add story</button></form></details></div>
+<div class="card"><h3>PR settings</h3><form method="post" action="/p/{{ p.id }}/pr/do/settings">
+<p><label>Topics you want coverage on (one per line: used to find writers and watch the news)<br><textarea name="topics" rows="5">{{ ps.topics|join('\n') }}</textarea></label></p>
+<p><label><input type="checkbox" name="news_watch" {{ 'checked' if ps.news_watch }}> Daily news watch on these topics</label></p>
+<p><label>What we can comment on as experts<br><textarea name="expertise" rows="3">{{ ps.expertise }}</textarea></label></p>
+<p class="row"><label>Spokesperson (signs pitches) <input name="spokesperson" value="{{ ps.spokesperson }}"></label>
+<label>Research data from App Promoter app <input name="research_app" value="{{ ps.research_app }}" placeholder="cleanload" style="width:120px"></label></p>
+<button class="primary">Save</button></form>
+<p class="meta">Pitches are sent from the email engine's <b>pr</b> mailbox group (its own domain) and need the sender's postal address in project Settings.</p></div>
+</div>
+
+{% elif view == 'journalists' %}
+{% set waiting = pitches|selectattr('status','equalto','pending_approval')|list %}
+{% if waiting %}<h3>Pitches to approve ({{ waiting|length }})</h3>{% for it in waiting %}<div class="hl">
+<form method="post" action="/p/{{ p.id }}/pr/do/approve"><input type="hidden" name="content_id" value="{{ it.id }}"><input type="hidden" name="back" value="/p/{{ p.id }}/pr/journalists">
+<div class="meta">To {{ names.get(it.contact_id, 'journalist') }}</div><p><input name="title" value="{{ it.title }}" style="width:100%"></p>
+<p><textarea name="body" rows="7">{{ it.body }}</textarea></p>
+<div class="row"><button class="primary">Approve &amp; send</button><button formaction="/p/{{ p.id }}/pr/do/save">Save</button><button formaction="/p/{{ p.id }}/pr/do/reject">Reject</button></div></form></div>{% endfor %}{% endif %}
+<div class="card" style="margin-bottom:16px"><h3>Find writers</h3><form method="post" action="/p/{{ p.id }}/pr/do/find"><input type="hidden" name="back" value="/p/{{ p.id }}/pr/journalists">
+<p><textarea name="topics" rows="3" placeholder="One topic per line, e.g. CIPA lawsuit tracking pixel">{{ ps.topics|join('\n') }}</textarea></p>
+<button class="primary">Find journalists who wrote about this recently</button> <span class="meta">Reads recent articles, takes the author, finds and verifies the email.</span></form></div>
+<form method="post" action="/p/{{ p.id }}/pr/do/pitch"><input type="hidden" name="back" value="/p/{{ p.id }}/pr/journalists">
+<div class="row" style="margin-bottom:8px"><b>{{ journalists|length }} journalists</b><span style="flex:1"></span>
+<select name="story_id">{% for st in stories %}<option value="{{ st.id }}">{{ st.title[:70] }}</option>{% else %}<option value="0">No story yet</option>{% endfor %}</select>
+<button class="primary" {{ 'disabled' if not stories }}>Draft pitches for ticked</button></div>
+<div class="card tbl"><table><tr><th></th><th>Writer</th><th>Outlet</th><th>Email</th><th>Recent article</th><th>Status</th></tr>
+{% for c in journalists %}{% set d = c.data or {} %}<tr><td>{% if c.email %}<input type="checkbox" name="contact_id" value="{{ c.id }}">{% endif %}</td>
+<td>{% if d.author_url %}<a href="{{ d.author_url }}" target="_blank" rel="noopener">{{ c.name }}</a>{% else %}{{ c.name }}{% endif %}</td><td>{{ d.outlet }}</td>
+<td>{{ c.email or '—' }}<br><small class="muted">{{ (d.email_status or '').replace('_',' ') }}</small></td>
+<td>{% set a = (d.articles or [])[-1] %}{% if a %}<a href="{{ a.url }}" target="_blank" rel="noopener">{{ (a.title or a.url)[:70] }}</a>{% endif %}</td><td><span class="chip">{{ c.status }}</span></td></tr>
+{% else %}<tr><td colspan="6" class="muted">None yet. Use Find writers above.</td></tr>{% endfor %}</table></div></form>
+{% set sent = pitches|rejectattr('status','equalto','pending_approval')|list %}
+{% if sent %}<details style="margin-top:12px"><summary>Sent / rejected pitches ({{ sent|length }})</summary>{% for it in sent %}<div class="meta">{{ it.status }} · {{ names.get(it.contact_id, '') }} · {{ it.title }}</div>{% endfor %}</details>{% endif %}
+
+{% elif view == 'news' %}
+<div class="row" style="margin-bottom:10px"><form method="post" action="/p/{{ p.id }}/pr/do/news_scan" class="inline"><input type="hidden" name="back" value="/p/{{ p.id }}/pr/news"><button class="primary">Check news now</button></form>
+<span class="meta">Fresh articles (past day) on your topics: offer the writer a useful expert comment while the story is hot.</span></div>
+{% for o in news %}<div class="hl"><a href="{{ o.url }}" target="_blank" rel="noopener"><b>{{ o.title }}</b></a> <span class="chip">{{ o.domain }}</span> <span class="chip">{{ o.status }}</span>
+<div class="meta">{{ o.reason }}</div>{% if o.status == 'new' %}<form method="post" action="/p/{{ p.id }}/pr/do/news_pitch" class="inline"><input type="hidden" name="opportunity_id" value="{{ o.id }}"><input type="hidden" name="back" value="/p/{{ p.id }}/pr/journalists"><button>Find author &amp; draft comment pitch</button></form>{% endif %}</div>
+{% else %}<p class="muted">Nothing yet. Add topics on Stories, then Check news now.</p>{% endfor %}
+{% endif %}
+</div>
+{% endblock %}

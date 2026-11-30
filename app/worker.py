@@ -482,6 +482,57 @@ def _traffic_scan(s, project, payload):
     return res
 
 
+@job("pr_find_journalists")
+def _pr_find(s, project, payload):
+    from app import pr
+
+    res = pr.find_journalists(s, project, payload.get("topics") or pr.settings(project)["topics"])
+    pipeline.event(s, project.id, f"PR: {res['journalists']} journalists found ({res['with_email']} with email) from {res['articles']} articles"
+                   + (f" · issues: {res['errors'][0]}" if res["errors"] else ""), "action" if res["journalists"] else "info")
+    return res
+
+
+@job("pr_research_story")
+def _pr_story(s, project, payload):
+    from app import pr
+
+    st = pr.research_story(s, project)
+    pipeline.event(s, project.id, f"PR: data story ready: {st.title[:80]}", "action")
+    return {"title": st.title}
+
+
+@job("pr_pitch")
+def _pr_pitch(s, project, payload):
+    from app import pr
+    from app.models import Contact, PRStory
+
+    c, st = s.get(Contact, payload["contact_id"]), s.get(PRStory, payload["story_id"])
+    if not c or not st or c.project_id != project.id or not c.email:
+        return {"skipped": True}
+    it = pr.draft_pitch(s, project, c, st)
+    pipeline.event(s, project.id, f"PR pitch drafted for {c.name}: {it.title[:60]} (PR > Journalists)", "action")
+    return {"item": True}
+
+
+@job("pr_news_watch")
+def _pr_news(s, project, payload):
+    from app import pr
+
+    res = pr.news_watch(s, project)
+    pipeline.event(s, project.id, f"PR news watch: {res['new']} new articles" + (f" · issues: {res['errors'][0]}" if res["errors"] else ""), "info")
+    return res
+
+
+@job("pr_news_pitch")
+def _pr_news_pitch(s, project, payload):
+    from app import pr
+
+    opp = s.get(Opportunity, payload["opportunity_id"])
+    it = pr.news_pitch(s, project, opp) if opp and opp.project_id == project.id else None
+    pipeline.event(s, project.id, "PR: expert-comment pitch drafted" if it else "PR: author found but no email", "action" if it else "warn")
+    return {"item": bool(it)}
+
+
 @job("check_links")
 def _check_links(s, project, payload):
     """Link monitor: is each earned link still there, and is it dofollow?"""
@@ -699,6 +750,24 @@ def traffic_tick(s) -> int:
     return n
 
 
+def pr_tick(s) -> int:
+    """PR news watch: once a day for projects that switched it on."""
+    from app import pr
+    from app.modules import platform_cfg
+
+    n = 0
+    for p in s.scalars(select(Project)):
+        ps = pr.settings(p)
+        if "pr" not in platform_cfg(p)["modules"] or not ps.get("news_watch") or not ps.get("topics"):
+            continue
+        last = s.scalar(select(Job.created_at).where(Job.project_id == p.id, Job.type == "pr_news_watch").order_by(Job.id.desc()).limit(1))
+        if last is not None and utcnow() - (last if last.tzinfo else last.replace(tzinfo=__import__("datetime").timezone.utc)) < timedelta(hours=23):
+            continue
+        enqueue(s, "pr_news_watch", p.id)
+        n += 1
+    return n
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     load_plugins()
@@ -712,7 +781,7 @@ def main() -> None:
                 from app import content
 
                 with SessionLocal() as s:
-                    if content.tick(s, enqueue) + traffic_tick(s):
+                    if content.tick(s, enqueue) + traffic_tick(s) + pr_tick(s):
                         s.commit()
             except Exception:  # noqa: BLE001
                 log.exception("content tick failed")

@@ -1363,7 +1363,7 @@ async def save_settings(pid: int, request: Request, db: Session = Depends(get_db
 
 SECRET_LABELS = [("anthropic_api_key", "Anthropic API key"), ("ahrefs_api_key", "Ahrefs API key"),
                  ("dataforseo_login", "DataForSEO login"), ("dataforseo_password", "DataForSEO password"),
-                 ("engine_key", "Email engine key (outreach sending, ee_...)"), ("outbound_token", "Outbound: App Promoter platform token"), ("pexels_api_key", "Pexels API key (free stock photos for Content posts)"), ("hunter_api_key", "Hunter.io API key (optional contact finder)"),
+                 ("engine_key", "Email engine key (outreach sending, ee_...)"), ("outbound_token", "Outbound: App Promoter platform token"), ("pexels_api_key", "Pexels API key (free stock photos for Content posts)"), ("millionverifier_api_key", "MillionVerifier API key (verifies journalist emails)"), ("hunter_api_key", "Hunter.io API key (optional contact finder)"),
                  ("brave_api_key", "Brave Search API key (optional, Launch Kit search)"),
                  ("speedyindex_api_key", "SpeedyIndex API key (optional backlink indexer)"),
                  ("rapid_indexer_api_key", "Rapid URL Indexer API key (optional backlink indexer)")]
@@ -1841,3 +1841,8 @@ async def content_knowledge_save(pid: int, request: Request, db: Session = Depen
     db.add(Event(project_id=pid, user_id=me(request).id, message="Content knowledge / settings saved"))
     db.commit()
     return RedirectResponse(f"/p/{pid}/content/knowledge?saved=1", status_code=303)
+
+
+from app import pr_routes  # noqa: E402
+
+pr_routes.register(app, templates=templates, get_db=get_db, _project=_project, me=me, enqueue=enqueue, platform_modules=platform_modules)
