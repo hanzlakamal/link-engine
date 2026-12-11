@@ -256,3 +256,17 @@ table.t { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 
   .only-mobile, .icon-btn.only-mobile { display: grid; } .content { padding: 16px; } .top { padding: 0 12px; } .search { width: auto; flex: 1; max-width: none; } .search kbd { display: none; }
   .split { grid-template-columns: 1fr; } .set-layout, .form-grid, .g-2 { grid-template-columns: 1fr; }
 }
+
+/* report + print */
+.report .delta { font-size: 12px; font-weight: 600; margin-left: 6px; }
+.report .delta.up { color: var(--ok); } .report .delta.down { color: var(--bad, #d33); }
+.report-cover { display: none; }
+@media print {
+  .side, .top-actions, .no-print, .toast, .flash { display: none !important; }
+  .shell { display: block !important; } .main { margin: 0 !important; padding: 0 !important; }
+  body { background: #fff !important; color: #111 !important; }
+  .card { box-shadow: none !important; border: 1px solid #ddd !important; break-inside: avoid; }
+  .report-cover { display: block; margin-bottom: 14px; }
+  .grid.g-4 { grid-template-columns: repeat(4, 1fr) !important; } .grid.g-2, .grid.g-main { grid-template-columns: 1fr 1fr !important; }
+  a { color: inherit !important; text-decoration: none !important; }
+}

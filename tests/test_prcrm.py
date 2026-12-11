@@ -517,3 +517,33 @@ def test_coverage_and_relationships(monkeypatch):
         c.post("/crm/coverage/scan")
         with SessionLocal() as s:
             assert s.query(Job).filter_by(type="pr_coverage_watch").count() == 1
+
+
+def test_reports():
+    from datetime import timedelta
+
+    from fastapi.testclient import TestClient
+
+    from app import prcoverage, prreports
+    from app.main import app
+    with SessionLocal() as s:
+        p = Project(name="Pest Report", domain="pestreport.com")
+        s.add(p)
+        s.flush()
+        j, _ = prcrm.upsert_journalist(s, {"name": "Bo Li", "email": "bo@homes.com", "outlet": "Homes"}, "import")
+        prcrm.log(s, j.id, "email_out", "Pitch", p.id)
+        prcrm.log(s, j.id, "reply", "Sounds good", p.id)
+        prcoverage.record(s, p, j, {"url": "https://www.homes.com/mice-tips", "linked": True, "dofollow": True}, "Mice tips")
+        s.commit()
+        r = prreports.build(s, p.id, prcrm.now() - timedelta(days=30), prcrm.now() + timedelta(minutes=1))
+        assert r["cur"]["coverage"] == 1 and r["cur"]["links"] == 1 and r["cur"]["reply_rate"] == 100 and r["delta"]["coverage"] == "new"
+        assert r["funnel"][2][1] == 1 and sum(b["n"] for b in r["buckets"]) == 1
+        pid = p.id
+    with TestClient(app) as c:
+        c.post("/login", data={"email": "admin@test.com", "password": "pw"})
+        assert "Pick a website" in c.get("/crm/reports").text
+        c.cookies.set("crm_pid", str(pid))
+        for q in ("", "?days=365", "?start=2026-01-01&end=2026-12-31", "?start=bad"):
+            r = c.get("/crm/reports" + q)
+            assert r.status_code == 200 and "Pest Report" in r.text
+        assert "Mice tips" in c.get("/crm/reports").text

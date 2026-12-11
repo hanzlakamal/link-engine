@@ -1,0 +1,46 @@
+{% extends "crm_base.html" %}{% from "_ic.html" import ic %}{% block title %}Report{% if p %} · {{ p.name }}{% endif %}{% endblock %}{% block heading %}PR report{% if p %} · {{ p.name }}{% endif %}{% endblock %}
+{% block actions %}{% if p %}<button class="btn primary" onclick="window.print()">{{ ic('down') }}Save as PDF</button>{% endif %}{% endblock %}
+{% block body %}
+{% if not p %}<div class="card"><div class="empty"><h3>Pick a website</h3>Choose a project at the top left to see its PR report.</div></div>{% else %}
+{% macro dl(k) %}{% set d = r.delta[k] %}{% if d %}<span class="delta {{ 'up' if d.startswith('+') or d == 'new' else 'down' }}">{{ d }}</span>{% endif %}{% endmacro %}
+<div class="report">
+<form class="chips no-print" method="get">{% for d, l in [(30,'Last 30 days'),(90,'Last 90 days'),(180,'6 months'),(365,'12 months')] %}<a class="chip {{ 'on' if days==d }}" href="/crm/reports?days={{ d }}">{{ l }}</a>{% endfor %}
+<span class="cell-sub" style="margin-left:10px">or</span><input class="input" type="date" name="start" value="{{ start.strftime('%Y-%m-%d') }}" style="width:auto;height:30px"><input class="input" type="date" name="end" value="{{ end.strftime('%Y-%m-%d') }}" style="width:auto;height:30px"><button class="btn sm">Apply</button></form>
+<div class="report-cover"><h2 style="margin:0">{{ p.name }} · Digital PR report</h2><div class="cell-sub">{{ p.domain }} · {{ start.strftime('%d %b %Y') }} to {{ end.strftime('%d %b %Y') }}</div></div>
+<p class="cell-sub no-print" style="margin:0 0 12px">{{ start.strftime('%d %b %Y') }} to {{ end.strftime('%d %b %Y') }} · change compared with the period before</p>
+<div class="grid g-4" style="margin-bottom:16px">
+{% for k, label, sub in [('coverage','Pieces of coverage', r.cur.big ~ ' on top-10k websites'), ('links','Links earned', r.cur.dofollow ~ ' dofollow'), ('pitched','Journalists pitched', r.cur.emails ~ ' emails incl. follow-ups'), ('reply_rate','Reply rate', r.cur.replied ~ ' journalists replied')] %}
+<div class="card kpi"><div class="label">{{ label }}</div><div class="value">{{ r.cur[k] }}{{ '%' if k == 'reply_rate' }}{{ dl(k) }}</div><div class="sub">{{ sub }}</div></div>{% endfor %}</div>
+<div class="grid g-main" style="margin-bottom:16px">
+<div class="card"><div class="card-h"><h2>Coverage over time</h2><div style="margin-left:auto;display:flex;gap:12px;font-size:12px"><span><i style="display:inline-block;width:9px;height:9px;border-radius:2px;background:var(--info)"></i> Pieces</span><span><i style="display:inline-block;width:9px;height:9px;border-radius:2px;background:var(--ok)"></i> With link</span></div></div><div class="card-b">
+{% set n = r.buckets|length %}{% set w = 600 / (n if n else 1) %}
+<svg viewBox="0 0 640 180" style="width:100%;height:auto" role="img" aria-label="Coverage over time">
+<line x1="20" y1="140" x2="625" y2="140" stroke="var(--line)"/>
+{% for b in r.buckets %}{% set x = 24 + loop.index0 * w %}{% set h = (b.n / r.bmax * 115)|round %}{% set hl = (b.links / r.bmax * 115)|round %}{% set bw = [w * 0.34, 22]|min %}
+<rect x="{{ x }}" y="{{ 140 - h }}" width="{{ bw }}" height="{{ h }}" rx="3" fill="var(--info)"><title>{{ b.label }}: {{ b.n }} pieces</title></rect>
+<rect x="{{ x + bw + 2 }}" y="{{ 140 - hl }}" width="{{ bw }}" height="{{ hl }}" rx="3" fill="var(--ok)"><title>{{ b.label }}: {{ b.links }} with a link</title></rect>
+{% if b.n %}<text x="{{ x + bw }}" y="{{ 134 - h }}" text-anchor="middle" font-size="11" fill="currentColor">{{ b.n }}</text>{% endif %}
+{% if n <= 8 or loop.index0 % ((n // 8) + 1) == 0 %}<text x="{{ x + bw }}" y="160" text-anchor="middle" font-size="10.5" fill="var(--muted)">{{ b.label }}</text>{% endif %}{% endfor %}
+</svg></div></div>
+<div class="card"><div class="card-h"><h2>Outreach funnel</h2></div><div class="card-b stack" style="gap:9px">
+{% for label, v in r.funnel %}<div><div class="row" style="justify-content:space-between;font-size:13px"><span>{{ label }}</span><b>{{ v }}</b></div>
+<div style="background:var(--line);border-radius:4px;height:10px;margin-top:4px"><div style="width:{{ (v / r.fmax * 100)|round }}%;height:10px;border-radius:4px;background:var(--accent);opacity:{{ 1 - loop.index0 * 0.18 }}"></div></div></div>{% endfor %}
+<div class="cell-sub">Journalist requests: {{ r.requests.answered }} answered of {{ r.requests.seen }} · News radar: {{ r.radar.acted }} acted on of {{ r.radar.seen }}</div></div></div>
+</div>
+<div class="grid g-2" style="margin-bottom:16px">
+<div class="card"><div class="card-h"><h2>Size of the sites covering us</h2><span class="cell-sub" style="margin-left:auto">global traffic rank</span></div><div class="card-b stack" style="gap:8px">
+{% for t, v in r.tiers %}<div style="display:grid;grid-template-columns:150px 1fr 30px;gap:10px;align-items:center;font-size:13px"><span>{{ t }}{% if t=='Mega' %} <span class="cell-sub">top 1k</span>{% elif t=='Major' %} <span class="cell-sub">top 10k</span>{% elif t=='Large' %} <span class="cell-sub">top 50k</span>{% elif t=='Mid' %} <span class="cell-sub">top 300k</span>{% endif %}</span>
+<div style="background:var(--line);border-radius:4px;height:10px"><div style="width:{{ (v / r.tmax * 100)|round }}%;height:10px;border-radius:4px;background:{{ 'var(--ok)' if t in ('Mega','Major') else 'var(--info)' if t != 'Smaller sites' else 'var(--muted)' }}"></div></div><span class="r">{{ v }}</span></div>{% endfor %}</div></div>
+<div class="card"><div class="card-h"><h2>Top outlets</h2></div><div class="card-b" style="padding-top:4px">
+{% for o in r.top_outlets %}<div class="row" style="gap:8px;font-size:13px;padding:5px 0;border-bottom:1px solid var(--line)"><span style="flex:1" class="ellipsis">{{ o.name }} <span class="cell-sub">{{ o.domain }}</span></span>{% if o.rank %}<span class="pill {{ 'ok' if o.rank <= 10000 else 'plain' }}">{{ r.tier(o.rank) }}</span>{% endif %}<span class="cell-sub">{{ o.n }} piece{{ 's' if o.n != 1 }}{% if o.links %} · {{ o.links }} link{{ 's' if o.links != 1 }}{% endif %}</span></div>
+{% else %}<p class="cell-sub" style="margin:0">No coverage in this period yet.</p>{% endfor %}</div></div>
+</div>
+{% if r.camps %}<div class="card" style="margin-bottom:16px"><div class="card-h"><h2>Campaigns</h2></div><div class="table-wrap" style="border:0"><table class="t"><thead><tr><th>Campaign</th><th class="r">Journalists</th><th class="r">Pitched</th><th class="r">Reply rate</th><th class="r">Interested</th><th class="r">Covered</th><th>Status</th></tr></thead><tbody>
+{% for c, st in r.camps %}<tr><td><a href="/crm/campaigns/{{ c.id }}">{{ c.name }}</a></td><td class="r">{{ st.total }}</td><td class="r">{{ st.sent }}</td><td class="r">{{ st.reply_rate }}%</td><td class="r">{{ st.interested }}</td><td class="r"><b>{{ st.covered }}</b></td><td><span class="pill plain">{{ c.status }}</span></td></tr>{% endfor %}</tbody></table></div></div>{% endif %}
+<div class="card"><div class="card-h"><h2>All coverage</h2><span class="cell-sub" style="margin-left:auto">{{ r.coverage|length }} pieces</span></div><div class="table-wrap" style="border:0"><table class="t"><thead><tr><th>Piece</th><th>Site</th><th>Link</th><th>Date</th></tr></thead><tbody>
+{% for c in r.coverage %}{% set a = r.acts.get(c.source_url) %}{% set h = r.host(c.source_url) %}{% set rk = r.ranks.get(h) %}
+<tr><td style="white-space:normal;max-width:460px"><a href="{{ c.source_url }}" target="_blank" rel="noopener">{{ a.summary if a else (c.anchor or c.source_url) }}</a></td><td>{{ h }}{% if rk %} <span class="pill {{ 'ok' if rk <= 10000 else 'plain' }}">{{ r.tier(rk) }}</span>{% endif %}</td>
+<td>{% if c.status == 'live' %}<span class="pill ok">{{ 'dofollow' if c.dofollow else 'nofollow' if c.dofollow is not none else 'linked' }}</span>{% elif c.status == 'pending' %}<span class="pill warn">mention</span>{% else %}<span class="pill bad">{{ c.status }}</span>{% endif %}</td><td class="cell-sub">{{ c.created_at.strftime('%d %b %Y') }}</td></tr>
+{% else %}<tr><td colspan="4"><div class="empty">No coverage in this period.</div></td></tr>{% endfor %}</tbody></table></div></div>
+</div>{% endif %}
+{% endblock %}

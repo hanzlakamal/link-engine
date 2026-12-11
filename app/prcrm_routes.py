@@ -27,6 +27,7 @@ def register(app, *, templates, get_db, me, paginate):
     register_shell(app, templates=templates, get_db=get_db, enqueue_fn=_enq)
     register_radar(app, templates=templates, get_db=get_db, enqueue_fn=_enq)
     register_relations(app, templates=templates, get_db=get_db, enqueue_fn=_enq)
+    register_reports(app, templates=templates, get_db=get_db)
 
     def pid_of(f: dict) -> int | None:
         return int(f["project"]) if str(f.get("project") or "").isdigit() else None
@@ -819,3 +820,27 @@ def register_relations(app, *, templates, get_db, enqueue_fn):
             enqueue_fn(db, "pr_coverage_watch", p.id)
         db.commit()
         return RedirectResponse("/crm/coverage?msg=Searching the news for mentions: results in a few minutes", status_code=303)
+
+
+def register_reports(app, *, templates, get_db):
+    """/crm/reports: one website, one period, print-ready (browser 'Save as PDF')."""
+    from datetime import datetime, timedelta, timezone
+
+    from app import prreports
+
+    @app.get("/crm/reports", response_class=HTMLResponse)
+    def reports(request: Request, days: int = 30, start: str = "", end: str = "", db: Session = Depends(get_db)):
+        sh = shell(db, request)
+        p = db.get(Project, sh["pid"]) if sh["pid"] else None
+        if not p:
+            return templates.TemplateResponse(request, "crm_report.html", {"shell": sh, "p": None})
+        try:
+            e = datetime.fromisoformat(end).replace(tzinfo=timezone.utc) + timedelta(days=1) if end else prcrm.now()
+            st = datetime.fromisoformat(start).replace(tzinfo=timezone.utc) if start else e - timedelta(days=max(7, min(days, 730)))
+        except ValueError:
+            e, st = prcrm.now(), prcrm.now() - timedelta(days=30)
+        if st >= e:
+            st = e - timedelta(days=30)
+        r = prreports.build(db, p.id, st, e)
+        return templates.TemplateResponse(request, "crm_report.html", {"shell": sh, "p": p, "r": r, "start": st, "end": e - timedelta(seconds=1),
+                                                                        "days": days if not start else 0})

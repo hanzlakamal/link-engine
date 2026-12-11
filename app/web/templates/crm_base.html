@@ -25,7 +25,7 @@
 <a href="/media/outlets" class="{{ 'on' if path.startswith('/media/outlets') }}">{{ ic('news') }}<span>Outlets</span>{% if c.outlets %}<span class="count">{{ c.outlets }}</span>{% endif %}</a>
 <a href="/media/import" class="{{ 'on' if path.startswith('/media/import') }}">{{ ic('down') }}<span>Import</span></a>
 <div class="nav-label">Insight</div>
-<a href="/crm/reports" class="dis">{{ ic('chart') }}<span>Reports</span><span class="soon">soon</span></a>
+<a href="/crm/reports" class="{{ 'on' if path.startswith('/crm/reports') }}">{{ ic('chart') }}<span>Reports</span></a>
 <a href="/">{{ ic('ext') }}<span>Back to platform</span></a>
 </nav>
 <div class="side-foot"><div class="me"><div class="avatar">{{ (cu.name or cu.email or '?')[:2]|upper }}</div><div class="grow ellipsis">{{ cu.email }}</div>
