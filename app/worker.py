@@ -727,6 +727,11 @@ def run_one() -> bool:
         if not j:
             return False
         handler = HANDLERS.get(j.type)
+        if handler is None and j.attempts < 6:
+            # an older worker still running during a deploy: hand the job back for the new one
+            j.status, j.run_at, j.error = "queued", utcnow() + timedelta(minutes=2), f"waiting for a worker that knows {j.type}"
+            s.commit()
+            return True
         try:
             if handler is None:
                 raise RuntimeError(f"No handler for job type {j.type}")
