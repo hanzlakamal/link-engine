@@ -469,3 +469,51 @@ def test_news_radar(monkeypatch):
             assert s.query(Job).filter_by(type="pr_news_pitch").count() == 1 and s.query(Job).filter_by(type="pr_news_watch").count() == 1
             assert s.get(Project, pid).settings["pr"]["topics"] == ["wedding music", "first dance"]
             assert s.get(Opportunity, oid).status == "in_progress"
+
+
+def test_coverage_and_relationships(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app import ai, prcoverage
+    from app.main import app
+    from app.models import ContentItem, EarnedLink, Job, PRRelation, PRStory
+    monkeypatch.setattr(ai, "complete_json", lambda *a, **k: {"subject": "Thank you!", "body": "Hi Ana, loved the piece..."})
+    with SessionLocal() as s:
+        p = Project(name="Hollywood DJ", domain="hollywooddj.com")
+        s.add(p)
+        s.flush()
+        j, _ = prcrm.upsert_journalist(s, {"name": "Ana Reyes", "email": "ana@vogue.com", "outlet": "Vogue", "beats": "weddings"}, "import")
+        prcrm.set_stage(s, p.id, j.id, "pitched")
+        art = {"url": "https://www.vogue.com/article/wedding-djs", "linked": False, "author": "Ana Reyes", "outlet": "Vogue"}
+        assert prcoverage.match_journalist(s, p, art).id == j.id
+        prcoverage.record(s, p, j, art, "Best wedding DJs")
+        rel = s.query(PRRelation).filter_by(project_id=p.id, journalist_id=j.id).one()
+        assert rel.stage == "covered" and rel.warm
+        types = [t["type"] for t in rel.data["tasks"]]
+        assert {"thank_you", "share", "reclaim", "check_in"} <= set(types)
+        assert s.query(EarnedLink).filter_by(kind="pr_coverage").one().status == "pending"
+        st = PRStory(project_id=p.id, kind="data", title="Most-searched first dance songs", status="active", data={"beats": ["weddings"]})
+        s.add(st)
+        s.flush()
+        assert prcoverage.offer_first_looks(s, st) == 1
+        s.commit()
+        pid, rid = p.id, rel.id
+        tid = next(t["id"] for t in rel.data["tasks"] if t["type"] == "thank_you")
+    with TestClient(app) as c:
+        c.post("/login", data={"email": "admin@test.com", "password": "pw"})
+        c.cookies.set("crm_pid", str(pid))
+        r = c.get(f"/crm/relationships?open={rid}&t={tid}")
+        assert r.status_code == 200 and "Ana Reyes" in r.text and "Say thanks" in r.text and "Offer a first look" in r.text
+        c.post(f"/crm/relationships/{rid}/{tid}/draft")
+        with SessionLocal() as s:
+            assert prcoverage.task(s.get(PRRelation, rid), tid)["body"].startswith("Hi Ana")
+        c.post(f"/crm/relationships/{rid}/{tid}/send", data={"subject": "Thank you!", "body": "Hi Ana, loved it."})
+        with SessionLocal() as s:
+            it = s.query(ContentItem).filter_by(content_type="pr_nurture").one()
+            assert it.status == "approved" and it.data["pr"] and prcoverage.task(s.get(PRRelation, rid), tid)["done"]
+            assert s.query(Job).filter_by(type="publish_content").count() == 1
+        r = c.get("/crm/coverage")
+        assert "Best wedding DJs" in r.text and "no link yet" in r.text
+        c.post("/crm/coverage/scan")
+        with SessionLocal() as s:
+            assert s.query(Job).filter_by(type="pr_coverage_watch").count() == 1

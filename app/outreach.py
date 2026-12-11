@@ -157,7 +157,7 @@ def send_email(s: Session, project: Project, item: ContentItem, test_to: str = "
     if not snd.get("postal_address"):
         return False, "Set sender postal address in project Settings (legally required in commercial email).", ""
     opp = s.get(Opportunity, item.opportunity_id) if item.opportunity_id else None
-    is_pr = bool(opp and (opp.kind or "").startswith("pr"))
+    is_pr = bool(opp and (opp.kind or "").startswith("pr")) or bool((item.data or {}).get("pr"))
     company = biz.get("business_name") or project.name
     payload = {
         "client_ref": f"ci{item.id}" + (f"-test-{secrets.token_hex(4)}" if test_to else ""),

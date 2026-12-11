@@ -784,6 +784,13 @@ def pr_tick(s) -> int:
             continue
         enqueue(s, "pr_news_watch", p.id)  # radar: free RSS every 30 min
         n += 1
+    for p in s.scalars(select(Project)):  # coverage watch: once a day for every PR project
+        if "pr" not in platform_cfg(p)["modules"]:
+            continue
+        last = s.scalar(select(Job.created_at).where(Job.project_id == p.id, Job.type == "pr_coverage_watch").order_by(Job.id.desc()).limit(1))
+        if last is None or utcnow() - (last if last.tzinfo else last.replace(tzinfo=__import__("datetime").timezone.utc)) >= timedelta(hours=24):
+            enqueue(s, "pr_coverage_watch", p.id)
+            n += 1
     return n
 
 
@@ -867,6 +874,16 @@ def _pr_request_draft(s, project, payload):
         return {"skipped": True}
     prrequests.draft_answer(s, opp)
     return {"ok": True}
+
+
+@job("pr_coverage_watch")
+def _pr_coverage_watch(s, project, payload):
+    from app import prcoverage
+    res = prcoverage.detect(s, project)
+    if res["wins"]:
+        pipeline.event(s, project.id, f"PR coverage: {res['wins']} new piece(s) mention {project.name}"
+                       + (f", {res['unlinked']} without a link (link request drafted in Relationships)" if res["unlinked"] else ""), "action")
+    return res
 
 
 if __name__ == "__main__":

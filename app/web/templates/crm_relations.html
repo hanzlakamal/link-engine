@@ -1,0 +1,33 @@
+{% extends "crm_base.html" %}{% from "_ic.html" import ic %}{% block title %}Relationships{% endblock %}{% block heading %}Relationships{% endblock %}
+{% block body %}
+<div class="grid g-4" style="margin-bottom:16px">
+{% for label, val, sub in [('Warm journalists', kpi.warm, 'have covered us'), ('To do now', kpi.due, 'thank-yous, link asks, check-ins, first looks'), ('Strong', kpi.strong, 'in touch in the last 30 days'), ('Cooling off', kpi.cooling, 'no contact for 30+ days')] %}
+<div class="card kpi"><div class="label">{{ label }}</div><div class="value">{{ val }}</div><div class="sub">{{ sub }}</div></div>{% endfor %}</div>
+<div class="grid g-main" style="align-items:start">
+<div class="table-wrap"><table class="t"><thead><tr><th>Journalist</th><th>Health</th><th class="r">Pieces</th><th>Last contact</th><th>Next step</th></tr></thead><tbody>
+{% for x in rows %}{% set j = x.j %}
+<tr class="{{ 'sel' if cur and cur.rel.id == x.rel.id }}" onclick="location='/crm/relationships?open={{ x.rel.id }}'"><td><div class="cell-main">{{ j.name or j.email }}</div><div class="cell-sub">{{ j.outlet.name if j.outlet else '' }}{% if not shell.pid %} · {{ names.get(x.rel.project_id) }}{% endif %}</div></td>
+<td><span class="pill {{ 'ok' if x.health=='strong' else 'warn' if x.health=='cooling' else 'bad' }}">{{ x.health }}</span></td><td class="r">{{ x.covered }}</td>
+<td class="cell-sub">{{ 'today' if x.days == 0 else (x.days ~ ' days ago') if x.days < 999 else '—' }}</td>
+<td>{% if x.due %}<span class="pill hot">{{ labels.get(x.due[0].type) }}</span>{% if x.due|length > 1 %} <span class="cell-sub">+{{ x.due|length - 1 }}</span>{% endif %}{% elif x.upcoming %}<span class="cell-sub">{{ labels.get(x.upcoming[0].type) }} · {{ x.upcoming[0].due[:10] }}</span>{% endif %}</td></tr>
+{% else %}<tr><td colspan="5"><div class="empty"><h3>No warm journalists yet</h3>When someone covers you (found automatically every day, or added on the Coverage page), they appear here with a ready plan: thank them, share their piece, ask for the link if it's missing, check in after a month, and offer them first look at your next story.</div></td></tr>{% endfor %}</tbody></table></div>
+<div class="stack">
+{% if cur %}{% set j = cur.j %}{% set d = cur.rel.data or {} %}
+<div class="card"><div class="card-h"><h2>{{ j.name or j.email }}</h2><a class="btn sm ghost" style="margin-left:auto" href="#" onclick="openPerson({{ j.id }});return false">Profile</a></div><div class="card-b stack" style="gap:8px">
+<div class="props"><div>Outlet</div><div>{{ j.outlet.name if j.outlet else '—' }}</div><div>Email</div><div>{{ j.email or '— add one on the profile' }}</div><div>Beats</div><div>{{ (j.beats or [])|join(', ') or '—' }}</div>
+<div>Latest piece</div><div style="white-space:normal">{% if d.get('last_coverage') %}<a href="{{ d.last_coverage }}" target="_blank" rel="noopener">{{ d.get('last_coverage_title') or d.last_coverage }}</a>{% else %}—{% endif %}</div></div>
+<h3 style="margin:6px 0 0;font-size:13px">Plan</h3>
+{% for t in (d.get('tasks') or [])|reverse %}<div class="row" style="gap:8px;font-size:13px;{{ 'opacity:.55' if t.done }}">{{ ic('check') if t.done else ic('alert' if t.due <= now_iso else 'note') }}<span style="flex:1">{{ labels.get(t.type, t.type) }}{% if t.get('skipped') %} (skipped){% endif %} <span class="cell-sub">{{ t.due[:10] }}</span></span>
+{% if not t.done %}<a class="btn sm {{ 'primary' if task and task.id == t.id }}" href="/crm/relationships?open={{ cur.rel.id }}&t={{ t.id }}">Open</a>{% endif %}</div>{% endfor %}
+</div></div>
+{% if task %}<form method="post" class="card"><div class="card-h"><h2>{{ labels.get(task.type) }}</h2></div><div class="card-b stack" style="gap:8px">
+{% if task.type in email_tasks %}
+<input class="input" name="subject" value="{{ task.get('subject','') }}" placeholder="Subject">
+<textarea class="input" name="body" rows="9" style="height:auto;padding:10px;line-height:1.5" placeholder="Click AI draft, or write it yourself">{{ task.get('body','') }}</textarea>
+<div class="row" style="gap:6px"><button class="btn primary" formaction="/crm/relationships/{{ cur.rel.id }}/{{ task.id }}/send">{{ ic('send') }}Send</button><button class="btn" formaction="/crm/relationships/{{ cur.rel.id }}/{{ task.id }}/draft">{{ ic('bolt') }}{{ 'Redo AI draft' if task.get('body') else 'AI draft' }}</button><span style="flex:1"></span><button class="btn ghost" formaction="/crm/relationships/{{ cur.rel.id }}/{{ task.id }}/done">Done another way</button><button class="btn ghost danger" formaction="/crm/relationships/{{ cur.rel.id }}/{{ task.id }}/skip">Skip</button></div>
+{% else %}<p class="cell-sub" style="margin:0">Share their piece on your social channels and tag them: writers notice who amplifies their work.{% if d.get('last_coverage') %} <a href="{{ d.last_coverage }}" target="_blank" rel="noopener">Open the piece</a>{% endif %}</p>
+<div class="row" style="gap:6px"><button class="btn primary" formaction="/crm/relationships/{{ cur.rel.id }}/{{ task.id }}/done">{{ ic('check') }}Shared</button><button class="btn ghost" formaction="/crm/relationships/{{ cur.rel.id }}/{{ task.id }}/skip">Skip</button></div>{% endif %}
+</div></form>{% endif %}
+{% else %}<div class="card"><div class="card-b cell-sub">Pick a journalist to see their plan.</div></div>{% endif %}
+</div></div>
+{% endblock %}

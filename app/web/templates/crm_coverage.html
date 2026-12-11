@@ -1,0 +1,28 @@
+{% extends "crm_base.html" %}{% from "_ic.html" import ic %}{% block title %}Coverage{% endblock %}{% block heading %}Coverage{% endblock %}
+{% block actions %}<form method="post" action="/crm/coverage/scan" style="display:inline"><button class="btn">{{ ic('refresh') }}Find new mentions</button></form>{% endblock %}
+{% block body %}
+<div class="grid g-4" style="margin-bottom:16px">
+{% for label, val, sub in [('Pieces', kpi.total, kpi.big ~ ' on top-10k websites'), ('With a link', kpi.linked, kpi.dofollow ~ ' dofollow'), ('Missing a link', kpi.unlinked, 'link request queued in Relationships'), ('Link rate', ((kpi.linked / kpi.total * 100)|round|int if kpi.total else 0) ~ '%', 'pieces that link to us')] %}
+<div class="card kpi"><div class="label">{{ label }}</div><div class="value">{{ val }}</div><div class="sub">{{ sub }}</div></div>{% endfor %}</div>
+<div class="grid g-main" style="margin-bottom:16px">
+<div class="card"><div class="card-h"><h2>Coverage per week</h2><span class="cell-sub" style="margin-left:auto">last 12 weeks</span></div><div class="card-b">
+<svg viewBox="0 0 640 170" style="width:100%;height:auto" role="img" aria-label="Coverage per week">
+{% for n in weeks %}{% set x = 14 + loop.index0 * 52 %}{% set h = (n / wmax * 120)|round %}
+<rect x="{{ x }}" y="{{ 135 - h }}" width="34" height="{{ h if h > 0 else 1 }}" rx="4" fill="var(--ok)" opacity="{{ 1 if n else 0.25 }}"><title>{{ wlabels[loop.index0] }}: {{ n }}</title></rect>
+{% if n %}<text x="{{ x + 17 }}" y="{{ 129 - h }}" text-anchor="middle" font-size="11" fill="currentColor">{{ n }}</text>{% endif %}
+{% if loop.index0 % 2 == 0 %}<text x="{{ x + 17 }}" y="156" text-anchor="middle" font-size="10.5" fill="var(--muted)">{{ wlabels[loop.index0] }}</text>{% endif %}{% endfor %}
+</svg></div></div>
+<form method="post" action="/crm/coverage/add" class="card"><div class="card-h"><h2>Add coverage</h2></div><div class="card-b stack" style="gap:8px">
+<input class="input" name="url" placeholder="Article link" required><input class="input" name="title" placeholder="Headline (optional)">
+{% if not shell.pid %}<select class="input" name="project_id">{% for p in shell.projects %}<option value="{{ p.id }}">{{ p.name }}</option>{% endfor %}</select>{% endif %}
+<p class="cell-sub" style="margin:0">We check the page for a link to you, find the writer, and start their relationship plan.</p><div><button class="btn primary">Save</button></div></div></form>
+</div>
+<div class="table-wrap"><table class="t"><thead><tr><th>Piece</th><th>Site</th><th>Writer</th><th>Link</th><th>Found</th></tr></thead><tbody>
+{% for r in rows %}{% set a = acts.get(r.source_url) %}{% set o = outl.get(hosts[r.id]) %}
+<tr><td style="white-space:normal;max-width:420px"><a class="cell-main" href="{{ r.source_url }}" target="_blank" rel="noopener">{{ a.summary if a else (r.anchor or r.source_url) }}</a>{% if not shell.pid %}<div class="cell-sub">{{ names.get(r.project_id) }}</div>{% endif %}</td>
+<td><div>{{ hosts[r.id] }}</div>{% if o and o.rank %}<span class="pill {{ 'ok' if o.rank <= 10000 else 'plain' }}">{{ tier(o.rank) }}</span> <span class="cell-sub">#{{ '{:,}'.format(o.rank) }}</span>{% endif %}</td>
+<td>{% if a and js.get(a.journalist_id) %}<a href="#" onclick="openPerson({{ a.journalist_id }});return false">{{ js[a.journalist_id].name or js[a.journalist_id].email }}</a>{% else %}<span class="cell-sub">unknown</span>{% endif %}</td>
+<td>{% if r.status == 'live' %}<span class="pill ok">{{ 'dofollow' if r.dofollow else 'nofollow' if r.dofollow is not none else 'linked' }}</span>{% elif r.status == 'pending' %}<span class="pill warn">no link yet</span>{% else %}<span class="pill bad">{{ r.status }}</span>{% endif %}</td>
+<td class="cell-sub">{{ r.created_at.strftime('%d %b %Y') }}</td></tr>
+{% else %}<tr><td colspan="5"><div class="empty"><h3>No coverage yet</h3>Every day we search Google News, Bing News and GDELT for your brand and website, check each piece for a link, and credit the writer.</div></td></tr>{% endfor %}</tbody></table></div>
+{% endblock %}

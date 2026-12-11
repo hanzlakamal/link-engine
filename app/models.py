@@ -464,6 +464,7 @@ class PRRelation(TimestampMixin, Base):
     score_reason: Mapped[str] = mapped_column(Text, default="")
     owner_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     last_activity: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    warm: Mapped[bool] = mapped_column(Boolean, default=False, index=True)  # has covered us: nurture tier
     data: Mapped[dict] = mapped_column(JSON, default=dict)
 
 

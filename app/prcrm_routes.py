@@ -26,6 +26,7 @@ def register(app, *, templates, get_db, me, paginate):
     from app.worker import enqueue as _enq
     register_shell(app, templates=templates, get_db=get_db, enqueue_fn=_enq)
     register_radar(app, templates=templates, get_db=get_db, enqueue_fn=_enq)
+    register_relations(app, templates=templates, get_db=get_db, enqueue_fn=_enq)
 
     def pid_of(f: dict) -> int | None:
         return int(f["project"]) if str(f.get("project") or "").isdigit() else None
@@ -115,9 +116,13 @@ def register(app, *, templates, get_db, me, paginate):
         elif act == "note":
             prcrm.log(db, j.id, "note", str(fm.get("text") or "")[:2000], pid, user_id=u.id)
         elif act == "coverage":
-            prcrm.log(db, j.id, "coverage", str(fm.get("text") or "Coverage"), pid, url=str(fm.get("url") or ""), user_id=u.id)
-            if pid:
-                prcrm.set_stage(db, pid, j.id, "covered", u.id)
+            from app import prcoverage
+            if pid and str(fm.get("url") or "").startswith("http"):
+                prcoverage.record(db, db.get(Project, pid), j, {"url": str(fm["url"]), "linked": None}, str(fm.get("text") or ""), "manual", u.id)
+            else:
+                prcrm.log(db, j.id, "coverage", str(fm.get("text") or "Coverage"), pid, url=str(fm.get("url") or ""), user_id=u.id)
+                if pid:
+                    prcrm.set_stage(db, pid, j.id, "covered", u.id)
         elif act == "stage" and pid:
             prcrm.set_stage(db, pid, j.id, str(fm.get("stage")), u.id)
         elif act == "add_project" and pid:
@@ -218,6 +223,11 @@ def prinbox_count(db, pid):
     return prinbox.open_count(db, pid)
 
 
+def _nurture_due(db: Session, pid: int | None) -> int:
+    from app import prcoverage
+    return sum(len(x["due"]) for x in prcoverage.warm(db, pid))
+
+
 def shell(db: Session, request: Request) -> dict:
     from app.models import Opportunity
     c = request.cookies.get("crm_pid", "")
@@ -230,7 +240,7 @@ def shell(db: Session, request: Request) -> dict:
         rq, rd = rq.where(Opportunity.project_id == pid), rd.where(Opportunity.project_id == pid)
     return {"projects": db.scalars(select(Project).order_by(Project.name)).all(), "pid": pid,
             "counts": {"people": db.scalar(select(func.count(PRJournalist.id)).where(PRJournalist.do_not_contact.is_(False))) or 0,
-                       "outlets": db.scalar(select(func.count(PROutlet.id))) or 0, "requests": db.scalar(rq) or 0, "radar": db.scalar(rd) or 0,
+                       "outlets": db.scalar(select(func.count(PROutlet.id))) or 0, "requests": db.scalar(rq) or 0, "radar": db.scalar(rd) or 0, "nurture": _nurture_due(db, pid),
                        "inbox": prinbox_count(db, pid)}}
 
 
@@ -597,7 +607,9 @@ def register_stories(app, *, templates, get_db, me, enqueue):
         elif action == "archive":
             st.status, back, msg = "archived", "/crm/stories", "Archived"
         elif action == "launch":
+            from app import prcoverage
             st.status = "active"
+            prcoverage.offer_first_looks(db, st)
             camp = prcampaigns.create(db, st.project_id, str(fm.get("name") or st.title)[:200], st.id,
                                       {"followups": 2, "followup_days": 4, "auto_approve": False}, u.id)
             beats = [b.strip().lower() for b in str(fm.get("beats") or "").split(",") if b.strip()]
@@ -708,3 +720,102 @@ def register_radar(app, *, templates, get_db, enqueue_fn):
             enqueue_fn(db, "pr_news_watch", p.id)
         db.commit()
         return RedirectResponse(f"/crm/radar?msg={'Scanning now: results in a few minutes' if fm.get('scan') else 'Saved'}", status_code=303)
+
+
+def register_relations(app, *, templates, get_db, enqueue_fn):
+    """/crm/relationships (warm journalists + nurture tasks) and /crm/coverage (every piece that mentions us)."""
+    from app import prcoverage
+    from app.models import EarnedLink
+
+    def counts(db, pid):
+        return sum(len(x["due"]) for x in prcoverage.warm(db, pid))
+
+    @app.get("/crm/relationships", response_class=HTMLResponse)
+    def relationships(request: Request, open: int = 0, t: int = 0, db: Session = Depends(get_db)):
+        sh = shell(db, request)
+        rows = prcoverage.warm(db, sh["pid"])
+        cur = next((x for x in rows if x["rel"].id == open), None)
+        task = prcoverage.task(cur["rel"], t) if cur and t else None
+        return templates.TemplateResponse(request, "crm_relations.html", {
+            "shell": sh, "rows": rows, "cur": cur, "task": task, "labels": prcoverage.TASKS, "now_iso": prcrm.now().isoformat(), "email_tasks": prcoverage.EMAIL_TASKS,
+            "names": {x.id: x.name for x in sh["projects"]},
+            "kpi": {"warm": len(rows), "due": sum(len(x["due"]) for x in rows), "strong": sum(1 for x in rows if x["health"] == "strong"),
+                    "cooling": sum(1 for x in rows if x["health"] != "strong")}})
+
+    @app.post("/crm/relationships/{rid}/{tid}/{action}")
+    async def rel_task(rid: int, tid: int, action: str, request: Request, db: Session = Depends(get_db)):
+        rel = db.get(PRRelation, rid) or (_ for _ in ()).throw(HTTPException(404))
+        t = prcoverage.task(rel, tid) or (_ for _ in ()).throw(HTTPException(404))
+        fm, u = await request.form(), request.state.user
+        back, msg = f"/crm/relationships?open={rid}&t={tid}", ""
+        if action == "draft":
+            try:
+                prcoverage.draft(db, rel, t)
+                msg = "Draft ready"
+            except Exception as e:  # noqa: BLE001
+                msg = f"AI draft failed: {str(e)[:100]}"
+        elif action in ("send", "done"):
+            try:
+                it = prcoverage.complete(db, rel, t, u.id, str(fm.get("subject") or ""), str(fm.get("body") or "") if action == "send" else "")
+            except ValueError as e:
+                return RedirectResponse(f"{back}&msg={e}", status_code=303)
+            if it:
+                enqueue_fn(db, "publish_content", rel.project_id, content_id=it.id, user_id=u.id)
+            back, msg = f"/crm/relationships?open={rid}", "Sent: it goes out from the PR mailbox in the next window" if it else "Marked done"
+        elif action == "skip":
+            t.update(done=True, skipped=True)
+            prcoverage._save(rel, t)
+            back, msg = f"/crm/relationships?open={rid}", "Skipped"
+        else:
+            raise HTTPException(400)
+        db.commit()
+        return RedirectResponse(f"{back}&msg={msg}", status_code=303)
+
+    @app.get("/crm/coverage", response_class=HTMLResponse)
+    def coverage(request: Request, db: Session = Depends(get_db)):
+        from datetime import timedelta
+        sh = shell(db, request)
+        q = select(EarnedLink).where(EarnedLink.kind == "pr_coverage")
+        if sh["pid"]:
+            q = q.where(EarnedLink.project_id == sh["pid"])
+        rows = db.scalars(q.order_by(EarnedLink.created_at.desc()).limit(500)).all()
+        acts = {a.url: a for a in db.scalars(select(PRActivity).where(PRActivity.kind == "coverage", PRActivity.url.in_([r.source_url for r in rows])))} if rows else {}
+        js = {j.id: j for j in db.scalars(select(PRJournalist).where(PRJournalist.id.in_([a.journalist_id for a in acts.values()])))} if acts else {}
+        hosts = {r.id: r.source_url.split("/")[2].removeprefix("www.") for r in rows}
+        outl = {o.domain: o for o in db.scalars(select(PROutlet).where(PROutlet.domain.in_(set(hosts.values()))))} if rows else {}
+        start = prcrm.now() - timedelta(weeks=12)
+        weeks = [0] * 12
+        for r in rows:
+            ca = r.created_at if r.created_at.tzinfo else r.created_at.replace(tzinfo=start.tzinfo)
+            if ca >= start:
+                weeks[min(11, (ca - start).days // 7)] += 1
+        return templates.TemplateResponse(request, "crm_coverage.html", {
+            "shell": sh, "rows": rows, "acts": acts, "js": js, "hosts": hosts, "outl": outl, "weeks": weeks, "wmax": max(weeks + [1]),
+            "wlabels": [(start + timedelta(weeks=i)).strftime("%d %b") for i in range(12)], "names": {x.id: x.name for x in sh["projects"]},
+            "tier": __import__("app.prsites", fromlist=["tier"]).tier,
+            "kpi": {"total": len(rows), "linked": sum(1 for r in rows if r.status == "live"), "dofollow": sum(1 for r in rows if r.status == "live" and r.dofollow),
+                    "unlinked": sum(1 for r in rows if r.status == "pending"), "big": sum(1 for h in hosts.values() if outl.get(h) and outl[h].rank and outl[h].rank <= 10_000)}})
+
+    @app.post("/crm/coverage/add")
+    async def coverage_add(request: Request, db: Session = Depends(get_db)):
+        import httpx
+        fm = await request.form()
+        sh = shell(db, request)
+        p = db.get(Project, int(fm.get("project_id") or sh["pid"] or 0))
+        url = str(fm.get("url") or "").strip()
+        if not p or not url.startswith("http"):
+            return RedirectResponse("/crm/coverage?msg=Pick a project and paste the article link", status_code=303)
+        with httpx.Client(timeout=20, follow_redirects=True) as c:
+            art = prcoverage.check_article(c, p, url) or {"url": url, "linked": None}
+        j = prcoverage.match_journalist(db, p, art) if art.get("author") or art.get("outlet") else None
+        prcoverage.record(db, p, j, art, str(fm.get("title") or ""), "manual", request.state.user.id)
+        db.commit()
+        return RedirectResponse(f"/crm/coverage?msg=Coverage saved{' and ' + j.name + ' moved to warm' if j else ''}", status_code=303)
+
+    @app.post("/crm/coverage/scan")
+    def coverage_scan(request: Request, db: Session = Depends(get_db)):
+        sh = shell(db, request)
+        for p in ([db.get(Project, sh["pid"])] if sh["pid"] else sh["projects"]):
+            enqueue_fn(db, "pr_coverage_watch", p.id)
+        db.commit()
+        return RedirectResponse("/crm/coverage?msg=Searching the news for mentions: results in a few minutes", status_code=303)
