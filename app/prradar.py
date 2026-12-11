@@ -262,7 +262,7 @@ def triage(s: Session, project: Project, opps: list[Opportunity], trends: list[d
     prs = pr.settings(project)
     who = f"{prs.get('spokesperson') or project.name}, expert on: {prs.get('expertise') or project.niche or ''}. Quote bank:\n{prs.get('quote_bank') or '-'}"
     system = ("You run a newsjacking desk. For each news item decide if our expert can add a genuinely useful comment a journalist would "
-              "quote in a follow-up or update. score 0-100 (80+ = clear, timely fit; under 40 = not our area). urgency: now | today | "
+              "quote in a follow-up or update. Be strict: a shared keyword is not a fit (a music album called 'First Dance' is not a wedding story; celebrity gossip is weak unless our expert adds real insight). score 0-100 (80+ = clear, timely fit; under 40 = not our area). urgency: now | today | "
               "this week. angle: one sentence on what we add. quote: 2-3 quotable sentences in the expert's voice, practical, no invented "
               "statistics. beats: 2-4 journalist beats that cover this.")
     n = 0
