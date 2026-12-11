@@ -1,0 +1,38 @@
+{% extends "crm_base.html" %}{% from "_ic.html" import ic %}{% block title %}Harvester{% endblock %}{% block heading %}Journalist harvester{% endblock %}
+{% block actions %}<form method="post" action="/media/harvest" style="display:inline"><button class="btn primary" name="run" value="1">{{ ic('refresh') }}Harvest now</button></form>{% endblock %}
+{% block body %}
+<div class="grid g-4" style="margin-bottom:16px">
+{% for label, val, sub in [('Journalists', st.total, '+' ~ st.week ~ ' this week'), ('Ready to email', st.sendable, 'published, verified or learned pattern'), ('Email not confirmed', st.unverified, 'kept, never emailed'), ('Outlet email patterns', st.patterns, 'learned once, reused for every writer')] %}
+<div class="card kpi"><div class="label">{{ label }}</div><div class="value">{{ val }}</div><div class="sub">{{ sub }}</div></div>{% endfor %}</div>
+<div class="grid g-main" style="margin-bottom:16px">
+<div class="card"><div class="card-h"><h2>New journalists per day</h2><span class="cell-sub" style="margin-left:auto">last 15 days · runs every 2 hours</span></div><div class="card-b">
+<svg viewBox="0 0 640 160" style="width:100%;height:auto" role="img" aria-label="New journalists per day">
+{% for d, n in st.days %}{% set x = 12 + loop.index0 * 41.5 %}{% set h = (n / st.dmax * 110)|round %}
+<rect x="{{ x }}" y="{{ 128 - h }}" width="28" height="{{ h if h else 1 }}" rx="3" fill="var(--accent)" opacity="{{ 1 if n else 0.25 }}"><title>{{ d }}: {{ n }}</title></rect>
+{% if n %}<text x="{{ x + 14 }}" y="{{ 122 - h }}" text-anchor="middle" font-size="10.5" fill="currentColor">{{ n }}</text>{% endif %}
+{% if loop.index0 % 2 == 0 %}<text x="{{ x + 14 }}" y="148" text-anchor="middle" font-size="10" fill="var(--muted)">{{ d }}</text>{% endif %}{% endfor %}
+</svg></div></div>
+<div class="card"><div class="card-h"><h2>Recent runs</h2></div><div class="card-b stack" style="gap:6px;font-size:13px">
+{% for j in jobs %}{% set r = j.result or {} %}<div class="row" style="gap:8px"><span class="pill {{ 'ok' if j.status=='done' else 'bad' if j.status=='failed' else 'plain' }}">{{ j.status }}</span><span style="flex:1" class="cell-sub">{{ j.created_at.strftime('%d %b %H:%M') }}{{ ' · list' if (j.payload or {}).get('urls') }}</span>{% if r %}<span>{{ r.get('added', 0) }} new · {{ r.get('with_email', 0) }} emails</span>{% endif %}</div>
+{% else %}<p class="cell-sub" style="margin:0">First run starts within the hour.</p>{% endfor %}</div></div>
+</div>
+<div class="card" style="margin-bottom:16px"><div class="card-h"><h2>What changed out there</h2><span class="cell-sub" style="margin-left:auto">the harvester re-learns on its own; this is what it noticed</span></div><div class="card-b grid g-2" style="gap:14px;font-size:13px">
+<div><b>Writers who moved outlet</b> <span class="cell-sub">(last 30 days, old email retired)</span>{% for j in hl.movers %}<div class="cell-sub">{{ j.name }} → {{ j.outlet.name if j.outlet else '' }}{% if (j.data or {}).history %} (was {{ j.data.history[-1].outlet }}){% endif %}</div>{% else %}<div class="cell-sub">None yet</div>{% endfor %}</div>
+<div><b>Email formats that changed</b> <span class="cell-sub">(bounces or re-checks; old pattern addresses paused)</span>{% for o in hl.patterns %}<div class="cell-sub">{{ o.domain }}: {{ o.data.pattern_note }}</div>{% else %}<div class="cell-sub">None</div>{% endfor %}</div>
+<div><b>Feeds that moved</b> <span class="cell-sub">(new address found automatically)</span>{% for o in hl.moved_feeds %}<div class="cell-sub">{{ o.domain }}: {{ o.data.feed }}</div>{% else %}<div class="cell-sub">None</div>{% endfor %}
+{% if hl.feeds %}<div style="margin-top:6px"><b>Feeds failing</b>{% for o in hl.feeds %}<div class="cell-sub">{{ o.domain }} · {{ o.data.feed_fails }} runs</div>{% endfor %}</div>{% endif %}</div>
+<div><b>Sites whose layout changed</b> <span class="cell-sub">(bylines stopped being found)</span>{% for o in hl.layout %}<div class="cell-sub">{{ o.domain }}</div>{% else %}<div class="cell-sub">None</div>{% endfor %}</div>
+</div></div>
+<div class="grid g-2">
+<form method="post" action="/media/harvest" enctype="multipart/form-data" class="card"><div class="card-h"><h2>Harvest from a list of links</h2></div><div class="card-b stack" style="gap:8px">
+<p class="cell-sub" style="margin:0">Paste article or author-page links (one per line), e.g. Scrapebox harvester results. Email grabber output ("email, url" per line) works too: the email is attached to that writer.</p>
+<textarea class="input" name="text" rows="8" style="height:auto;padding:8px" placeholder="https://www.vogue.com/article/...&#10;https://www.housebeautiful.com/author/..."></textarea>
+<input type="file" name="file" accept=".txt,.csv">
+<label class="field">Beat for these writers (optional)<input class="input" name="beat" list="beats" placeholder="e.g. weddings"></label><datalist id="beats">{% for b in beats %}<option>{{ b }}</option>{% endfor %}</datalist>
+<div><button class="btn primary">Harvest</button></div></div></form>
+<div class="card"><div class="card-h"><h2>Scrapebox footprints</h2></div><div class="card-b stack" style="gap:8px;font-size:13px">
+<p class="cell-sub" style="margin:0">Use these in Scrapebox's harvester (with your proxies), swap in your sites and beats, then paste the results on the left.</p>
+{% for label, fp in footprints %}<div><div class="cell-sub">{{ label }}</div><code style="display:block;padding:6px 8px;background:var(--line);border-radius:6px;font-size:12px;white-space:normal">{{ fp }}</code></div>{% endfor %}
+<p class="cell-sub" style="margin:0">How emails are found: published on the article or author page first; then the outlet's pattern once one address there is verified; then a few verified guesses for writers on big sites (MillionVerifier, about 40 checks per run). Unconfirmed guesses are never emailed.</p>
+</div></div></div>
+{% endblock %}

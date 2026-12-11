@@ -33,8 +33,15 @@ def _host(url: str) -> str:
 
 # ------------------------------------------------------------------ articles + authors
 def find_articles(c: httpx.Client, topic: str, recency: str = "m", n: int = 10) -> list[dict]:
+    """Free first (Google + Bing News RSS); paid web search only if that finds nothing."""
+    from app import prradar
     from app.traffic import _serp
 
+    free = [a for a in prradar.fetch_news(c, topic, days={"d": 1, "w": 7}.get(recency, 30)) if "news.google.com" not in a["url"]
+            and not any(x in a["url"] for x in SKIP)]
+    if free:
+        return [{"url": a["url"], "title": a["title"], "description": a.get("desc", ""), "date": a["published"].isoformat(), "topic": topic}
+                for a in free[:n]]
     out = []
     for it in _serp(c, topic, recency):
         url = it.get("url") or ""

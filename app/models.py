@@ -527,3 +527,11 @@ class PRCampaignMember(TimestampMixin, Base):
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     data: Mapped[dict] = mapped_column(JSON, default=dict)
     journalist = relationship("PRJournalist", lazy="joined")
+
+
+class PRHarvestSeen(Base):
+    """Article URLs the journalist harvester already opened (sha1 of the URL), so each is fetched once."""
+
+    __tablename__ = "pr_harvest_seen"
+    key: Mapped[str] = mapped_column(String(40), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)

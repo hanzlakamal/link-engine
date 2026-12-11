@@ -789,6 +789,10 @@ def pr_tick(s) -> int:
             continue
         enqueue(s, "pr_news_watch", p.id)  # radar: free RSS every 30 min
         n += 1
+    last = s.scalar(select(Job.created_at).where(Job.type == "pr_harvest").order_by(Job.id.desc()).limit(1))  # journalist harvester: every 2h
+    if last is None or utcnow() - (last if last.tzinfo else last.replace(tzinfo=__import__("datetime").timezone.utc)) >= timedelta(hours=2):
+        enqueue(s, "pr_harvest", None)
+        n += 1
     for p in s.scalars(select(Project)):  # coverage watch: once a day for every website (free news search)
         last = s.scalar(select(Job.created_at).where(Job.project_id == p.id, Job.type == "pr_coverage_watch").order_by(Job.id.desc()).limit(1))
         if last is None or utcnow() - (last if last.tzinfo else last.replace(tzinfo=__import__("datetime").timezone.utc)) >= timedelta(hours=24):
@@ -887,6 +891,18 @@ def _pr_coverage_watch(s, project, payload):
         pipeline.event(s, project.id, f"PR coverage: {res['wins']} new piece(s) mention {project.name}"
                        + (f", {res['unlinked']} without a link (link request drafted in Relationships)" if res["unlinked"] else ""), "action")
     return res
+
+
+@job("pr_harvest")
+def _pr_harvest(s, project, payload):
+    """Journalist harvester: scheduled sweep, or a pasted URL list (Scrapebox) when payload has urls."""
+    from app import prharvest
+    from app.models import PRHarvestSeen
+    if payload.get("urls"):
+        return prharvest.harvest_urls(s, [(u, payload.get("beat") or "") for u in payload["urls"]], "harvest_list",
+                                      budget=int(payload.get("budget") or 60), extra_emails=payload.get("emails") or {})
+    s.query(PRHarvestSeen).filter(PRHarvestSeen.created_at < utcnow() - timedelta(days=90)).delete()
+    return prharvest.run(s)
 
 
 if __name__ == "__main__":

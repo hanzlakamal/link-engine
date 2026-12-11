@@ -41,8 +41,9 @@ def add_members(s: Session, camp: PRCampaign, ids: list[int]) -> dict:
     for j in s.scalars(select(PRJournalist).where(PRJournalist.id.in_(ids))):
         if j.id in have:
             continue
-        if j.do_not_contact or not j.email:
-            skipped += 1
+        from app.prharvest import sendable
+        if j.do_not_contact or not j.email or not sendable(j.email_status):
+            skipped += 1  # no email, or only an unverified guess (bounces hurt the PR mailboxes)
             continue
         c = contact_for(s, camp.project_id, j)
         rel = prcrm.relation(s, camp.project_id, j.id)
@@ -184,6 +185,8 @@ def on_event(s: Session, item: ContentItem, contact, kind: str, summary: str = "
         if kind == "unsubscribe":
             j.do_not_contact = True
         if kind == "bounce":
+            from app.prharvest import on_bounce
+            on_bounce(s, j)  # learn: a bounced pattern address counts against that outlet's pattern
             j.email_status = "invalid"
             j.emails = [{**e, "status": "invalid"} if e["email"] == j.email else e for e in j.emails or []]
         prcrm.log(s, j.id, "note", "Bounced" if kind == "bounce" else "Unsubscribed", item.project_id)

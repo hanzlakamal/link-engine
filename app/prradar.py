@@ -112,7 +112,9 @@ def parse_rss(xml: str, source: str) -> list[dict]:
         title = re.sub(r"<[^>]+>", "", _tag(it, "title"))
         pub = _when(_tag(it, "pubDate"))
         src = re.search(r'<source[^>]*url="([^"]+)"', it)
-        out.append({"url": link, "title": title, "published": pub,
+        by = _tag(it, "dc:creator") or _tag(it, "author")
+        by = re.sub(r"^\S+@\S+\s*\(?|\)$", "", re.sub(r"<[^>]+>", "", by)).strip()
+        out.append({"url": link, "title": title, "published": pub, "author": by[:120],
                     "source": (urlparse(src.group(1)).netloc if src else urlparse(link).netloc).removeprefix("www."),
                     "desc": re.sub(r"<[^>]+>", "", _tag(it, "description"))[:400]})
     return out
@@ -134,17 +136,20 @@ def gdelt(c: httpx.Client, topic: str) -> list[dict]:
     return out
 
 
-def outlet_items(c: httpx.Client, feeds: dict) -> list[dict]:
-    """All recent items from the watched outlet feeds (matched to topics later)."""
+def outlet_items(c: httpx.Client, feeds: dict, health: dict | None = None) -> list[dict]:
+    """All recent items from the watched outlet feeds (matched to topics later). health[url] = worked?"""
     from concurrent.futures import ThreadPoolExecutor
 
     def one(kv):
         name, url = kv
         try:
             r = c.get(url, timeout=15)
-            return [{**i, "channel": name} for i in parse_rss(r.text, name)] if r.status_code == 200 else []
+            items = [{**i, "channel": name} for i in parse_rss(r.text, name)] if r.status_code == 200 else []
         except httpx.HTTPError:
-            return []
+            items = []
+        if health is not None:
+            health[url] = bool(items)
+        return items
     with ThreadPoolExecutor(8) as ex:
         return [i for lst in ex.map(one, feeds.items()) for i in lst]
 
@@ -200,9 +205,11 @@ def feeds_for(project: Project, s: Session | None = None) -> dict:
     from app import pr
     ps = pr.settings(project)
     from app import prsites
-    feeds = {} if ps.get("radar_default_feeds") is False else dict(DEFAULT_FEEDS)
-    if s is not None:
-        feeds.update({k: v for k, v in prsites.watched_feeds(s).items() if v not in feeds.values()})  # auto-discovered big sites
+    if s is not None and ps.get("radar_default_feeds") is not False:
+        from app.prharvest import live_feeds
+        feeds = live_feeds(s)  # built-ins (with moved feeds re-pointed) + auto-discovered big sites
+    else:
+        feeds = {} if ps.get("radar_default_feeds") is False else dict(DEFAULT_FEEDS)
     for line in ps.get("radar_feeds") or []:
         line = line.strip()
         if line.startswith("http"):

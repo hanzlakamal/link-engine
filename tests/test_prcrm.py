@@ -547,3 +547,86 @@ def test_reports():
             r = c.get("/crm/reports" + q)
             assert r.status_code == 200 and "Pest Report" in r.text
         assert "Mice tips" in c.get("/crm/reports").text
+
+
+def test_harvester(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app import pr, prcampaigns, prharvest
+    from app.main import app
+    from app.models import Job, PRCampaign
+    assert prharvest.learn_pattern("jane.doe@vogue.com", "Jane Doe") == "first.last"
+    assert prharvest.apply_pattern("flast", "Bo Li", "vogue.com") == "bli@vogue.com"
+    assert prharvest.mail_domain(None, "https://news.bbc.co.uk/x") == "bbc.co.uk"
+    urls, em = prharvest.parse_paste("jane@vogue.com, https://www.vogue.com/a/1\nhttps://www.vogue.com/a/2\nnot a link")
+    assert urls == ["https://www.vogue.com/a/1", "https://www.vogue.com/a/2"] and em["https://www.vogue.com/a/1"] == ["jane@vogue.com"]
+    arts = {"https://www.vogue.com/a/1": {"url": "https://www.vogue.com/a/1", "name": "Jane Doe", "author_url": "", "outlet": "Vogue", "emails": ["jane.doe@vogue.com"],
+                                          "title": "Wedding songs", "date": "2026-12-01", "social": {"twitter": "https://x.com/janedoe"}},
+            "https://www.vogue.com/a/2": {"url": "https://www.vogue.com/a/2", "name": "Bo Li", "author_url": "", "outlet": "Vogue", "emails": [],
+                                          "title": "Gowns", "date": "", "social": {}}}
+    monkeypatch.setattr(prharvest, "fetch_many", lambda urls, threads=8: [arts[u] for u in urls if u in arts])
+    monkeypatch.setattr(pr, "verify", lambda e: "ok")
+    with SessionLocal() as s:
+        r = prharvest.harvest_urls(s, [(u, "weddings") for u in urls])
+        assert r["writers"] == 2 and r["added"] == 2
+        jane = s.query(PRJournalist).filter_by(name="Jane Doe").one()
+        assert jane.email == "jane.doe@vogue.com" and jane.email_status == "published" and "weddings" in jane.beats and jane.twitter
+        bo = s.query(PRJournalist).filter_by(name="Bo Li").one()
+        assert bo.email and prharvest.sendable(bo.email_status)
+        assert prharvest.harvest_urls(s, [(urls[0], "")])["articles"] == 0, "seen URLs are skipped"
+        # unverified guesses are never added to campaigns
+        g, _ = prcrm.upsert_journalist(s, {"name": "Guess Who", "email": "g.who@x.com", "email_status": "unverified_guess"}, "t")
+        p = Project(name="H", domain="h.com")
+        s.add(p)
+        s.flush()
+        camp = PRCampaign(project_id=p.id, name="c", settings={})
+        s.add(camp)
+        s.flush()
+        assert prcampaigns.add_members(s, camp, [g.id, jane.id]) == {"added": 1, "skipped": 1}
+        s.commit()
+    with TestClient(app) as c:
+        c.post("/login", data={"email": "admin@test.com", "password": "pw"})
+        assert "Journalist harvester" in c.get("/media/harvest").text
+        c.post("/media/harvest", data={"text": "\n".join(f"https://site{i}.com/a" for i in range(450)), "beat": "music"})
+        c.post("/media/harvest", data={"run": "1"})
+        with SessionLocal() as s:
+            jobs = s.query(Job).filter_by(type="pr_harvest").all()
+            assert len(jobs) == 4 and sum(len(j.payload.get("urls", [])) for j in jobs) == 450
+
+
+def test_harvester_learns(monkeypatch):
+    from app import prharvest
+    with SessionLocal() as s:
+        o = prcrm.outlet_for(s, "elle.com")
+        o.rank = 900
+        for _ in range(2):
+            prharvest.add_evidence(o, "flast", "verified")
+        prharvest.add_evidence(o, "first.last", "published")
+        assert o.data["email_pattern"] == "flast"
+        for _ in range(3):
+            prharvest.add_evidence(o, "first.last", "verified")
+        assert o.data["email_pattern"] == "first.last" and o.data["pattern_history"][-1]["pattern"] == "flast", "format change learned"
+        a, _ = prcrm.upsert_journalist(s, {"name": "Amy Ng", "email": "amy.ng@elle.com", "email_status": "pattern", "outlet_domain": "elle.com"}, "harvest")
+        b, _ = prcrm.upsert_journalist(s, {"name": "Cy Dee", "email": "cy.dee@elle.com", "email_status": "pattern", "outlet_domain": "elle.com"}, "harvest")
+        prharvest.on_bounce(s, a)
+        assert o.data["pattern_trust"]
+        prharvest.on_bounce(s, a)
+        assert not o.data["pattern_trust"] and b.email_status == "unverified_guess", "two bounces: pattern paused"
+        # writer moves outlet (same X profile)
+        w, _ = prcrm.upsert_journalist(s, {"name": "Max Roe", "email": "max.roe@elle.com", "email_status": "verified", "outlet_domain": "elle.com",
+                                           "twitter": "https://x.com/maxroe"}, "harvest")
+        new = prcrm.outlet_for(s, "vogue.com")
+        prharvest.moved(s, {"social": {"twitter": "https://x.com/maxroe"}}, new)
+        assert w.outlet_id == new.id and w.email == "" and w.data["history"][-1]["outlet"] == "elle.com"
+        # layout change detection
+        for ok in [True] * 5 + [False] * 8:
+            prharvest.note_parse(s, "elle.com", ok)
+        assert o in prharvest.health(s)["layout"]
+
+
+
+def test_byline_names():
+    from app.prharvest import byline_names
+    assert byline_names("Alexandra Alter and Ronda Kaysen") == ["Alexandra Alter", "Ronda Kaysen"]
+    assert byline_names("Paul Tassi, Senior Contributor") == ["Paul Tassi"]
+    assert byline_names("Staff Reporter") == [] and byline_names("Madonna") == []

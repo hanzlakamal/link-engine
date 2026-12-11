@@ -28,6 +28,7 @@ def register(app, *, templates, get_db, me, paginate):
     register_radar(app, templates=templates, get_db=get_db, enqueue_fn=_enq)
     register_relations(app, templates=templates, get_db=get_db, enqueue_fn=_enq)
     register_reports(app, templates=templates, get_db=get_db)
+    register_harvest(app, templates=templates, get_db=get_db, enqueue_fn=_enq)
 
     def pid_of(f: dict) -> int | None:
         return int(f["project"]) if str(f.get("project") or "").isdigit() else None
@@ -844,3 +845,35 @@ def register_reports(app, *, templates, get_db):
         r = prreports.build(db, p.id, st, e)
         return templates.TemplateResponse(request, "crm_report.html", {"shell": sh, "p": p, "r": r, "start": st, "end": e - timedelta(seconds=1),
                                                                         "days": days if not start else 0})
+
+
+
+def register_harvest(app, *, templates, get_db, enqueue_fn):
+    from app import prharvest
+
+    @app.get("/media/harvest", response_class=HTMLResponse)
+    def harvest_page(request: Request, db: Session = Depends(get_db)):
+        from app.models import Job
+        jobs = db.scalars(select(Job).where(Job.type == "pr_harvest").order_by(Job.id.desc()).limit(8)).all()
+        return templates.TemplateResponse(request, "crm_harvest.html", {"shell": shell(db, request), "st": prharvest.stats(db), "jobs": jobs, "hl": prharvest.health(db),
+                                                                         "footprints": prharvest.FOOTPRINTS, "beats": prharvest.BEATS})
+
+    @app.post("/media/harvest")
+    async def harvest_go(request: Request, db: Session = Depends(get_db)):
+        fm = await request.form()
+        if fm.get("run"):
+            enqueue_fn(db, "pr_harvest", None)
+            db.commit()
+            return RedirectResponse("/media/harvest?msg=Harvest running: new writers appear in a few minutes", status_code=303)
+        up = fm.get("file")
+        text = (await up.read()).decode("utf-8", "replace") if getattr(up, "filename", "") else str(fm.get("text") or "")
+        urls, emails = prharvest.parse_paste(text)
+        urls = urls[:5000]
+        if not urls:
+            return RedirectResponse("/media/harvest?msg=No links found in what you pasted", status_code=303)
+        beat = str(fm.get("beat") or "").strip().lower()[:60]
+        for i in range(0, len(urls), 200):
+            chunk = urls[i:i + 200]
+            enqueue_fn(db, "pr_harvest", None, delay_s=i // 200 * 60, urls=chunk, beat=beat, emails={u: emails[u] for u in chunk if u in emails})
+        db.commit()
+        return RedirectResponse(f"/media/harvest?msg={len(urls)} links queued in {(len(urls) + 199) // 200} batches", status_code=303)
