@@ -23,7 +23,8 @@ def register(app, *, templates, get_db, me, paginate):
             f["project"] = request.cookies["crm_pid"]
         return f
 
-    register_shell(app, templates=templates, get_db=get_db)
+    from app.worker import enqueue as _enq
+    register_shell(app, templates=templates, get_db=get_db, enqueue_fn=_enq)
 
     def pid_of(f: dict) -> int | None:
         return int(f["project"]) if str(f.get("project") or "").isdigit() else None
@@ -261,7 +262,7 @@ def dashboard_data(db: Session, pid: int | None) -> dict:
             "reqs": db.scalars(reqs).all(), "coverage": db.execute(cov).all(), "pitches_waiting": db.scalar(pq) or 0}
 
 
-def register_shell(app, *, templates, get_db):
+def register_shell(app, *, templates, get_db, enqueue_fn=None):
     @app.get("/crm/project")
     def crm_project(pid: str = "", back: str = "/crm"):
         r = RedirectResponse(back if back.startswith(("/crm", "/media")) else "/crm", status_code=303)
@@ -277,16 +278,63 @@ def register_shell(app, *, templates, get_db):
         return templates.TemplateResponse(request, "crm_dashboard.html", {"shell": sh, "stages": PR_STAGES, **dashboard_data(db, sh["pid"])})
 
     @app.get("/crm/requests", response_class=HTMLResponse)
-    def crm_requests(request: Request, status: str = "open", db: Session = Depends(get_db)):
+    def crm_requests(request: Request, status: str = "open", open: int = 0, db: Session = Depends(get_db)):
+        from app import prrequests
         from app.models import Opportunity
         sh = shell(db, request)
-        q = select(Opportunity).where(Opportunity.kind == "pr_request")
-        q = q.where(Opportunity.status.in_(("new", "approved"))) if status == "open" else q.where(Opportunity.status.notin_(("new", "approved")))
-        if sh["pid"]:
-            q = q.where(Opportunity.project_id == sh["pid"])
-        rows = db.scalars(q.order_by(Opportunity.created_at.desc()).limit(300)).all()
-        names = {p.id: p.name for p in sh["projects"]}
-        return templates.TemplateResponse(request, "crm_requests.html", {"shell": sh, "rows": rows, "names": names, "status": status})
+        rows = prrequests.open_requests(db, sh["pid"], status)
+        cur = db.get(Opportunity, open) if open else None
+        p = db.get(Project, cur.project_id if cur else (sh["pid"] or 0))
+        return templates.TemplateResponse(request, "crm_requests.html", {
+            "shell": sh, "rows": rows, "status": status, "cur": cur, "names": {x.id: x.name for x in sh["projects"]},
+            "deadline": lambda o: prrequests.parse_deadline((o.data or {}).get("deadline", "")), "now": prcrm.now(),
+            "reply_to": prrequests.reply_to, "qp": p, "quote_bank": ((p.settings or {}).get("pr", {}) if p else {}).get("quote_bank", "")})
+
+    @app.post("/crm/requests/{oid}/{action}")
+    async def crm_request_do(oid: int, action: str, request: Request, db: Session = Depends(get_db)):
+        from app import prrequests
+        from app.models import Opportunity
+        o = db.get(Opportunity, oid)
+        if not o or o.kind != "pr_request":
+            raise HTTPException(404)
+        fm, u = await request.form(), request.state.user
+        back, msg = f"/crm/requests?open={oid}", ""
+        if action == "draft":
+            try:
+                prrequests.draft_answer(db, o)
+                msg = "Answer drafted"
+            except Exception as e:  # noqa: BLE001
+                msg = f"AI draft failed: {str(e)[:120]}"
+        elif action == "save":
+            o.data = {**(o.data or {}), "answer": str(fm.get("answer") or ""), "answer_subject": str(fm.get("subject") or "")}
+            msg = "Saved"
+        elif action == "send":
+            try:
+                it = prrequests.send_answer(db, o, str(fm.get("subject") or ""), str(fm.get("answer") or ""), u.id)
+            except ValueError as e:
+                return RedirectResponse(f"{back}&msg={e}", status_code=303)
+            enqueue_fn(db, "publish_content", o.project_id, content_id=it.id, user_id=u.id)
+            back, msg = "/crm/requests", "Answer queued: it goes out from the PR mailbox in the next sending window"
+        elif action == "submitted":  # answered on a web-form platform by hand
+            o.status, msg, back = "done", "Marked as answered", "/crm/requests"
+        elif action == "skip":
+            o.status, msg, back = "rejected", "Skipped", "/crm/requests"
+        else:
+            raise HTTPException(400)
+        db.commit()
+        return RedirectResponse(f"{back}{'&' if '?' in back else '?'}msg={msg}", status_code=303)
+
+    @app.post("/crm/requests-quotes")
+    async def crm_quotes(request: Request, db: Session = Depends(get_db)):
+        import json as _json
+        fm = await request.form()
+        p = db.get(Project, int(fm.get("project_id") or 0)) or (_ for _ in ()).throw(HTTPException(404))
+        st = _json.loads(_json.dumps(p.settings or {}))
+        st["pr"] = {**st.get("pr", {}), "quote_bank": str(fm.get("quote_bank") or "")[:8000], "expertise": str(fm.get("expertise") or st.get("pr", {}).get("expertise", ""))[:2000],
+                    "spokesperson": str(fm.get("spokesperson") or st.get("pr", {}).get("spokesperson", ""))[:120]}
+        p.settings = st
+        db.commit()
+        return RedirectResponse("/crm/requests?msg=Quote bank saved", status_code=303)
 
 
 # ---------------- campaigns ----------------
@@ -567,8 +615,14 @@ def register_search_study(app, *, get_db, enqueue):
         fm = await request.form()
         pid = int(fm.get("project_id") or 0)
         kws = [k.strip() for k in str(fm.get("keywords") or "").replace(",", "\n").splitlines() if k.strip()][:20]
+        src = "dataforseo" if fm.get("source") == "dataforseo" else "trends"
         if not db.get(Project, pid) or len(kws) < 2:
             return RedirectResponse("/crm/stories?msg=Pick a project and give at least 2 searches", status_code=303)
+        if src == "trends":
+            enqueue(db, "pr_search_study", pid, keywords=kws[:5], source="trends", geo=str(fm.get("geo") or "US")[:2], n=int(fm.get("n") or 6))
+            db.commit()
+            extra = f" (Google Trends compares up to 5; used the first 5 of {len(kws)})" if len(kws) > 5 else ""
+            return RedirectResponse(f"/crm/stories?msg=Google Trends study running (free){extra}. Angles appear here in a minute or two.", status_code=303)
         try:
             have = prsearch.balance()
         except Exception as e:  # noqa: BLE001
@@ -576,6 +630,6 @@ def register_search_study(app, *, get_db, enqueue):
         need = prsearch.estimate()
         if have < need:
             return RedirectResponse(f"/crm/stories?msg=DataForSEO balance is ${have:.2f}; this study costs about ${need:.2f}. Top up DataForSEO, then run it.", status_code=303)
-        enqueue(db, "pr_search_study", pid, keywords=kws, n=int(fm.get("n") or 6))
+        enqueue(db, "pr_search_study", pid, keywords=kws, source="dataforseo", n=int(fm.get("n") or 6))
         db.commit()
         return RedirectResponse(f"/crm/stories?msg=Search study running (about ${need:.2f} of DataForSEO credit). Angles appear here in a few minutes.", status_code=303)

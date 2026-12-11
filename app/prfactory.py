@@ -97,8 +97,8 @@ def suggest_angles(s: Session, project: Project, app: str, n: int = 6, d: dict |
             continue  # not enough verifiable facts: drop the angle rather than risk a wrong number in the press
         st = PRStory(project_id=project.id, kind="data", status="idea", title=(a.get("headline") or "")[:300], angle=a.get("angle", ""),
                      facts="\n".join(f"- {f}" for f in facts) + f"\nSample: {d['stores']} Shopify stores audited {d['period']['from']} to "
-                     f"{d['period']['to']}. {d['sample_note']}" if d.get("app") != "search" else "\n".join(f"- {f}" for f in facts)
-                     + f"\nSource: Google search volume via DataForSEO, {d['stores']} US states. {d['sample_note']}",
+                     f"{d['period']['to']}. {d['sample_note']}" if d.get("app") not in ("search", "trends") else "\n".join(f"- {f}" for f in facts)
+                     + (f"\nSource: Google Trends, last 12 months, {d['stores']} regions. " if d.get("app") == "trends" else f"\nSource: Google search volume via DataForSEO, {d['stores']} US states. ") + d["sample_note"],
                      data={"app": app, "table": as_text(d)[:20000], "beats": [b.lower() for b in a.get("beats", [])][:6], "why_now": a.get("why_now", ""),
                            "dropped_facts": len(a.get("facts", [])) - len(facts)})
         s.add(st)

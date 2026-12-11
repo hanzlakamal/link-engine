@@ -1,10 +1,32 @@
 {% extends "crm_base.html" %}{% from "_ic.html" import ic %}{% block title %}Requests{% endblock %}{% block heading %}Journalist requests{% endblock %}
 {% block body %}
-<div class="chips"><a class="chip {{ 'on' if status=='open' }}" href="/crm/requests">Open</a><a class="chip {{ 'on' if status!='open' }}" href="/crm/requests?status=done">Answered / skipped</a></div>
-<div class="banner" style="margin-bottom:12px">Requests from HARO, JournoLink, Qwoted, Featured, SourceBottle and Source of Sources are read from the project's connected inbox. AI drafting, deadline sorting and send-from-here are the next build step.</div>
-<div class="table-wrap"><table class="t"><thead><tr><th>Request</th><th>Outlet</th><th>Deadline</th><th>How to respond</th><th>Project</th><th>Source</th></tr></thead><tbody>
-{% for o in rows %}{% set d = o.data or {} %}<tr><td style="white-space:normal;max-width:420px"><div class="cell-main">{{ o.title }}</div><div class="cell-sub">{{ o.reason }}</div></td>
-<td>{{ d.get('outlet') or o.domain }}</td><td>{{ d.get('deadline') or '' }}</td><td class="cell-sub" style="white-space:normal;max-width:240px">{{ d.get('how_to_respond') or '' }}</td><td>{{ names.get(o.project_id) }}</td><td class="cell-sub">{{ d.get('source') }}</td></tr>
-{% else %}<tr><td colspan="6"><div class="empty"><h3>No requests yet</h3>Sign up to the request services with one inbox and connect it (project › Accounts › imap_inbox).</div></td></tr>{% endfor %}
-</tbody></table></div>
+<div class="chips"><a class="chip {{ 'on' if status=='open' }}" href="/crm/requests">Open · by deadline</a><a class="chip {{ 'on' if status!='open' }}" href="/crm/requests?status=done">Answered / skipped</a></div>
+<div class="grid g-main" style="align-items:start">
+<div class="table-wrap"><table class="t"><thead><tr><th>Request</th><th>Deadline</th><th>Fit</th><th>Answer</th><th>Project</th></tr></thead><tbody>
+{% for o in rows %}{% set d = o.data or {} %}{% set dl = deadline(o) %}
+<tr class="{{ 'sel' if cur and cur.id == o.id }}" onclick="location='/crm/requests?status={{ status }}&open={{ o.id }}'"><td style="white-space:normal;max-width:380px"><div class="cell-main">{{ o.title }}</div><div class="cell-sub">{{ d.get('outlet') or o.domain }} · {{ d.get('source','') }}</div></td>
+<td>{% if dl %}{% set hrs = ((dl - now).total_seconds() / 3600)|int %}<span class="pill {{ 'bad' if hrs < 24 and hrs >= 0 else 'plain' if hrs < 0 else 'warn' if hrs < 72 else 'ok' }}">{{ 'passed' if hrs < 0 else (hrs ~ 'h left' if hrs < 48 else (hrs // 24) ~ 'd left') }}</span>{% else %}<span class="cell-sub">{{ d.get('deadline','')[:20] }}</span>{% endif %}</td>
+<td>{% if d.get('fit') %}<span class="pill {{ 'ok' if d.fit=='high' else 'warn' if d.fit=='medium' else 'bad' }}">{{ d.fit }}</span>{% endif %}</td>
+<td>{{ ic('check') if d.get('answer') else '' }}</td><td class="cell-sub">{{ names.get(o.project_id) }}</td></tr>
+{% else %}<tr><td colspan="5"><div class="empty"><h3>No requests</h3>Sign up to HARO, Featured, Qwoted, SourceBottle, Source of Sources and JournoLink with one inbox, connect it in the project (Accounts › imap_inbox). New requests are read, matched and answered in draft automatically.</div></td></tr>{% endfor %}</tbody></table></div>
+<div class="stack">
+{% if cur %}{% set d = cur.data or {} %}{% set to = reply_to(cur) %}
+<form method="post" action="/crm/requests/{{ cur.id }}/save" class="card"><div class="card-h"><h2 class="ellipsis">{{ cur.title }}</h2></div><div class="card-b stack" style="gap:8px">
+<div class="cell-sub" style="white-space:pre-wrap">{{ cur.reason }}</div>
+<div class="props"><div>Outlet</div><div>{{ d.get('outlet') or cur.domain or '—' }}</div><div>Deadline</div><div>{{ d.get('deadline') or '—' }}</div><div>How to respond</div><div style="white-space:normal">{{ d.get('how_to_respond') or '—' }}</div>
+<div>Reply to</div><div>{{ to or 'web form (copy the answer)' }}</div>{% if d.get('fit_reason') %}<div>Fit</div><div style="white-space:normal">{{ d.fit }}: {{ d.fit_reason }}</div>{% endif %}</div>
+<input class="input" name="subject" value="{{ d.get('answer_subject') or ('Re: ' ~ cur.title[:120]) }}">
+<textarea class="input" name="answer" id="ans" rows="10" style="height:auto;padding:10px;line-height:1.5" placeholder="Click AI draft, or write the answer">{{ d.get('answer','') }}</textarea>
+<div class="row" style="gap:6px;flex-wrap:wrap">{% if cur.status in ('new','approved') %}
+{% if to %}<button class="btn primary" formaction="/crm/requests/{{ cur.id }}/send" onclick="return document.getElementById('ans').value.trim()!==''">{{ ic('send') }}Send answer</button>
+{% else %}<button type="button" class="btn primary" onclick="navigator.clipboard.writeText(document.getElementById('ans').value);this.textContent='Copied'">Copy answer</button><button class="btn" formaction="/crm/requests/{{ cur.id }}/submitted">I submitted it</button>{% endif %}
+<button class="btn" formaction="/crm/requests/{{ cur.id }}/draft">{{ ic('bolt') }}{{ 'Redo AI draft' if d.get('answer') else 'AI draft' }}</button><button class="btn">Save</button><span style="flex:1"></span><button class="btn ghost danger" formaction="/crm/requests/{{ cur.id }}/skip">Skip</button>{% endif %}</div></div></form>
+{% endif %}
+{% if qp %}<form method="post" action="/crm/requests-quotes" class="card"><input type="hidden" name="project_id" value="{{ qp.id }}"><div class="card-h"><h2>Quote bank · {{ qp.name }}</h2></div><div class="card-b stack" style="gap:8px">
+<p class="cell-sub" style="margin:0">Approved expert lines the AI reuses so answers go out in minutes. Speed wins requests.</p>
+<label class="field">Expert (name, title)<input class="input" name="spokesperson" value="{{ ((qp.settings or {}).get('pr') or {}).get('spokesperson','') }}"></label>
+<label class="field">Topics we can speak on<textarea class="input" name="expertise" rows="2" style="height:auto;padding:8px">{{ ((qp.settings or {}).get('pr') or {}).get('expertise','') }}</textarea></label>
+<label class="field">Quotes / facts / opinions<textarea class="input" name="quote_bank" rows="6" style="height:auto;padding:8px" placeholder="One per line">{{ quote_bank }}</textarea></label><div><button class="btn">Save</button></div></div></form>
+{% else %}<div class="card"><div class="card-b cell-sub">Pick a project (top left) to edit its quote bank.</div></div>{% endif %}
+</div></div>
 {% endblock %}

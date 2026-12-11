@@ -13,11 +13,13 @@
 <button class="btn primary" {{ 'disabled' if not apps }}>Find angles</button></form>
 {% if busy %}<div class="banner" style="margin-top:10px">Working on {{ busy|length }} task(s). Refresh in a minute.</div>{% endif %}</div></div>
 <div class="card" style="margin-bottom:16px"><div class="card-h"><h2>{{ ic('search') }} Search-demand study (any website)</h2></div><div class="card-b">
-<p class="cell-sub" style="margin-top:0">Google search volume for your searches in every US state + seasonality, then angles like “the most-searched X in every state”. Costs about $3.90 of DataForSEO credit per study; the balance is checked first.</p>
+<p class="cell-sub" style="margin-top:0">Which search wins in every state / region + seasonality, then angles like “the most-searched X in every state”. Google Trends is free (compares 2-5 searches). DataForSEO gives exact search counts for up to 20 searches (~$3.90, balance checked first).</p>
 <form method="post" action="/crm/stories/search" class="stack" style="gap:8px">
 <div class="row" style="gap:8px;flex-wrap:wrap"><select class="input" name="project_id" style="width:auto" required>{% for p in shell.projects %}<option value="{{ p.id }}" {{ 'selected' if shell.pid == p.id }}>{{ p.name }}</option>{% endfor %}</select>
+<select class="input" name="source" style="width:auto"><option value="trends" selected>Google Trends (free)</option><option value="dataforseo">DataForSEO (exact counts, paid)</option></select>
+<select class="input" name="geo" style="width:auto"><option value="US">US states</option><option value="GB">UK regions</option><option value="CA">Canada</option><option value="AU">Australia</option></select>
 <select class="input" name="n" style="width:auto"><option value="6" selected>6 angles</option><option value="10">10 angles</option></select></div>
-<textarea class="input" name="keywords" rows="4" style="height:auto;padding:8px" placeholder="One search per line, 2-20 (related searches compare best), e.g.&#10;first dance songs&#10;father daughter dance songs&#10;wedding entrance songs"></textarea>
+<textarea class="input" name="keywords" rows="4" style="height:auto;padding:8px" placeholder="One search per line: 2-5 for Google Trends, up to 20 for DataForSEO. Related searches compare best, e.g.&#10;first dance songs&#10;father daughter dance songs&#10;wedding entrance songs"></textarea>
 <div><button class="btn primary">Run study</button></div></form></div></div>
 {% set ideas = rows|selectattr('status','equalto','idea')|list %}{% set active = rows|selectattr('status','equalto','active')|list %}
 {% if ideas %}<h3 style="margin:0 0 10px">Ideas ({{ ideas|length }})</h3><div class="grid g-3" style="margin-bottom:20px">{% for s in ideas %}

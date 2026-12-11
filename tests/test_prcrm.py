@@ -343,11 +343,72 @@ def test_search_study_route_low_balance(monkeypatch):
             s.add(p)
             s.commit()
             pid = p.id
-        r = c.post("/crm/stories/search", data={"project_id": pid, "keywords": "first dance songs\nwedding dj"}, follow_redirects=False)
+        r = c.post("/crm/stories/search", data={"project_id": pid, "keywords": "first dance songs\nwedding dj", "source": "dataforseo"}, follow_redirects=False)
         assert "balance" in r.headers["location"]
         with SessionLocal() as s:
             assert s.query(Job).filter_by(type="pr_search_study").count() == 0
         monkeypatch.setattr(prsearch, "balance", lambda c=None: 10.0)
-        c.post("/crm/stories/search", data={"project_id": pid, "keywords": "first dance songs\nwedding dj"})
+        c.post("/crm/stories/search", data={"project_id": pid, "keywords": "first dance songs\nwedding dj", "source": "dataforseo"})
         with SessionLocal() as s:
-            assert s.query(Job).filter_by(type="pr_search_study").one().payload["keywords"] == ["first dance songs", "wedding dj"]
+            assert s.query(Job).filter_by(type="pr_search_study").one().payload["source"] == "dataforseo"
+        monkeypatch.setattr(prsearch, "balance", lambda c=None: 0.0)
+        r = c.post("/crm/stories/search", data={"project_id": pid, "keywords": "a\nb\nc\nd\ne\nf"}, follow_redirects=False)
+        assert "free" in r.headers["location"]
+        with SessionLocal() as s:
+            j = s.query(Job).filter_by(type="pr_search_study").order_by(Job.id.desc()).first()
+            assert j.payload["source"] == "trends" and len(j.payload["keywords"]) == 5
+
+
+def test_requests_autopilot():
+    from datetime import datetime, timezone
+
+    from fastapi.testclient import TestClient
+
+    from app import prrequests
+    from app.main import app
+    from app.models import ContentItem, Job, Opportunity
+    now = datetime(2026, 12, 11, tzinfo=timezone.utc)
+    assert prrequests.parse_deadline("Dec 14, 5pm ET", now).day == 14
+    assert prrequests.parse_deadline("14th December", now).month == 12
+    assert prrequests.parse_deadline("Jan 3", now).year == 2027
+    assert prrequests.parse_deadline("ASAP", now) is None
+    with TestClient(app) as c:
+        c.post("/login", data={"email": "admin@test.com", "password": "pw"})
+        with SessionLocal() as s:
+            p = Project(name="Pest Help", domain="thepesthelp.com")
+            s.add(p)
+            s.flush()
+            a = Opportunity(project_id=p.id, kind="pr_request", key="a", title="Tips to keep mice out in winter", domain="homes.com",
+                            data={"deadline": "2026-12-30", "how_to_respond": "Email jo@homes.com with tips", "source": "helpareporter.com", "outlet": "Homes"})
+            b = Opportunity(project_id=p.id, kind="pr_request", key="b", title="Bed bug myths", data={"deadline": "2026-12-13", "how_to_respond": "Answer on Qwoted"})
+            s.add_all([a, b])
+            s.commit()
+            aid, bid = a.id, b.id
+        r = c.get("/crm/requests")
+        assert r.text.index("Bed bug myths") < r.text.index("Tips to keep mice"), "nearest deadline first"
+        r = c.get(f"/crm/requests?open={bid}")
+        assert "web form" in r.text and "Copy answer" in r.text
+        r = c.post(f"/crm/requests/{aid}/send", data={"subject": "Re: mice", "answer": "Seal gaps under 6mm..."}, follow_redirects=False)
+        assert r.status_code == 303
+        with SessionLocal() as s:
+            it = s.query(ContentItem).filter_by(content_type="pr_answer").one()
+            assert it.status == "approved" and s.get(Opportunity, aid).status == "done"
+            assert s.query(Job).filter_by(type="publish_content").count() == 1
+            assert s.query(PRJournalist).filter_by(email="jo@homes.com").one()
+        c.post(f"/crm/requests/{bid}/skip")
+        c.post("/crm/requests-quotes", data={"project_id": p.id, "quote_bank": "Mice fit through a 6mm gap.", "spokesperson": "Dan, pest expert"})
+        with SessionLocal() as s:
+            assert s.get(Project, p.id).settings["pr"]["quote_bank"].startswith("Mice")
+            assert s.get(Opportunity, bid).status == "rejected"
+
+
+
+def test_trends_dataset():
+    from app import prfactory, prtrends
+    geo = [{"geoName": "Texas", "value": [70, 30], "hasData": [True, True]}, {"geoName": "Ohio", "value": [20, 80], "hasData": [True, True]},
+           {"geoName": "Wyoming", "value": [100, 0], "hasData": [True, False]}]
+    ts = [{"time": "1735689600", "value": [20, 10]}, {"time": "1749168000", "value": [80, 10]}]  # Jan 1 2025, Jun 6 2025
+    d = prtrends.build_dataset(["first dance songs", "wedding entrance songs"], "US", geo, ts)
+    assert "Texas: 'first dance songs' 70%" in d["text"] and "Wyoming" not in d["text"] and d["stores"] == 2
+    assert "first dance songs: peaks in June (80), 4.0x the lowest month January (20)" in d["text"]
+    assert prfactory.fact_ok("In Ohio, wedding entrance songs win with 80% of interest", prfactory.allowed_numbers(d))

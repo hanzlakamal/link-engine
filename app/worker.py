@@ -399,6 +399,10 @@ def _check_inbox(s, project, payload):
                     s.add(Opportunity(project_id=project.id, kind="pr_request", key=key, title=req.get("title", ""),
                                       domain=req.get("outlet", ""), score=70, reason=req.get("summary", ""),
                                       data={**req, "source": dom}))
+                    s.flush()
+                    new_opp = s.scalar(select(Opportunity).where(Opportunity.project_id == project.id, Opportunity.kind == "pr_request",
+                                                                 Opportunity.key == key))
+                    enqueue(s, "pr_request_draft", project.id, opportunity_id=new_opp.id)
                     prs += 1
             continue
         if engine_on:  # contact replies are handled from engine events (apply_engine_events)
@@ -843,10 +847,22 @@ def _pr_factory_build(s, project, payload):
 
 @job("pr_search_study")
 def _pr_search_study(s, project, payload):
-    from app import prfactory, prsearch
-    d = prsearch.study(payload["keywords"])
-    made = prfactory.suggest_angles(s, project, "search", int(payload.get("n") or 6), d=d)
+    from app import prfactory, prsearch, prtrends
+    src = payload.get("source") or "trends"
+    d = prtrends.study(payload["keywords"], payload.get("geo") or "US") if src == "trends" else prsearch.study(payload["keywords"])
+    made = prfactory.suggest_angles(s, project, src, int(payload.get("n") or 6), d=d)
     for st in made:
-        st.data = {**(st.data or {}), "source": "search: " + ", ".join(payload["keywords"][:5])}
+        st.data = {**(st.data or {}), "source": f"{'Google Trends' if src == 'trends' else 'DataForSEO'}: " + ", ".join(payload["keywords"][:5])}
     pipeline.event(s, project.id, f"Search-demand study: {len(made)} story angles (PR CRM > Data stories).", "action")
     return {"angles": len(made)}
+
+
+@job("pr_request_draft")
+def _pr_request_draft(s, project, payload):
+    from app import prrequests
+    from app.models import Opportunity
+    opp = s.get(Opportunity, payload["opportunity_id"])
+    if not opp or opp.project_id != project.id or opp.kind != "pr_request":
+        return {"skipped": True}
+    prrequests.draft_answer(s, opp)
+    return {"ok": True}
