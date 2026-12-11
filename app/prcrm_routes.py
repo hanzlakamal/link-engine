@@ -486,3 +486,75 @@ def register_inbox(app, *, templates, get_db, me, enqueue):
         db.commit()
         nxt = "" if action in ("send", "done") else f"&open={aid}"
         return RedirectResponse(f"/crm/inbox?status={status}{nxt}&msg={msg}", status_code=303)
+
+
+# ---------------- data-story factory ----------------
+def register_stories(app, *, templates, get_db, me, enqueue):
+    from app import prcampaigns, prfactory
+    from app.models import Job, PRStory
+
+    @app.get("/crm/stories", response_class=HTMLResponse)
+    def stories(request: Request, db: Session = Depends(get_db)):
+        sh = shell(db, request)
+        q = select(PRStory).where(PRStory.status.in_(("idea", "active"))).order_by(PRStory.id.desc()).limit(200)
+        if sh["pid"]:
+            q = q.where(PRStory.project_id == sh["pid"])
+        try:
+            apps, apps_err = prfactory.apps(), ""
+        except Exception as e:  # noqa: BLE001  App Promoter unreachable: page still works
+            apps, apps_err = [], str(e)[:160]
+        busy = db.scalars(select(Job).where(Job.type.in_(("pr_factory_angles", "pr_factory_build")), Job.status.in_(("queued", "running")))).all()
+        return templates.TemplateResponse(request, "crm_stories.html", {"shell": sh, "view": "list", "rows": db.scalars(q).all(), "apps": apps,
+                                                                        "apps_err": apps_err, "busy": busy, "names": {p.id: p.name for p in sh["projects"]}})
+
+    @app.get("/crm/stories/{sid}", response_class=HTMLResponse)
+    def story(sid: int, request: Request, db: Session = Depends(get_db)):
+        st = db.get(PRStory, sid) or (_ for _ in ()).throw(HTTPException(404))
+        busy = db.scalars(select(Job).where(Job.type == "pr_factory_build", Job.status.in_(("queued", "running")))).all()
+        n_match = 0
+        if (st.data or {}).get("beats"):
+            n_match = len(prcrm.ids_for(db, {"beat": "|".join(st.data["beats"])}))
+        return templates.TemplateResponse(request, "crm_stories.html", {"shell": shell(db, request), "view": "story", "st": st, "busy": busy,
+                                                                        "n_match": n_match, "project": db.get(Project, st.project_id)})
+
+    @app.post("/crm/stories/do/{action}")
+    async def stories_do(action: str, request: Request, db: Session = Depends(get_db)):
+        fm, u = await request.form(), me(request)
+        if action == "angles":
+            pid = int(fm.get("project_id") or 0)
+            if not db.get(Project, pid):
+                raise HTTPException(400, "pick a project")
+            enqueue(db, "pr_factory_angles", pid, app=str(fm.get("app") or ""), n=int(fm.get("n") or 6))
+            db.commit()
+            return RedirectResponse("/crm/stories?msg=Finding story angles in the data. They appear here in about a minute.", status_code=303)
+        st = db.get(PRStory, int(fm.get("story_id") or 0)) or (_ for _ in ()).throw(HTTPException(404))
+        back, msg = f"/crm/stories/{st.id}", ""
+        if action == "build":
+            enqueue(db, "pr_factory_build", st.project_id, story_id=st.id)
+            msg = "Writing the press release and data page. Refresh in a minute."
+        elif action == "save":
+            st.title, st.angle, st.facts = str(fm.get("title") or st.title)[:300], str(fm.get("angle") or ""), str(fm.get("facts") or st.facts)
+            st.data = {**(st.data or {}), "press_release": str(fm.get("press_release") or ""), "landing_html": str(fm.get("landing_html") or ""),
+                       "asset_url": str(fm.get("asset_url") or "")}
+            st.asset_url = str(fm.get("asset_url") or st.asset_url or "")
+            msg = "Saved"
+        elif action == "archive":
+            st.status, back, msg = "archived", "/crm/stories", "Archived"
+        elif action == "launch":
+            st.status = "active"
+            camp = prcampaigns.create(db, st.project_id, str(fm.get("name") or st.title)[:200], st.id,
+                                      {"followups": 2, "followup_days": 4, "auto_approve": False}, u.id)
+            beats = [b.strip().lower() for b in str(fm.get("beats") or "").split(",") if b.strip()]
+            ids = prcrm.ids_for(db, {"beat": "|".join(beats), **({"dr_min": fm["dr_min"]} if fm.get("dr_min") else {})}) if beats else []
+            r = prcampaigns.add_members(db, camp, ids[:500])
+            if beats and fm.get("find"):
+                enqueue(db, "pr_find_journalists", st.project_id, topics=[f"{b} {st.title[:60]}" for b in beats[:5]])
+            if r["added"]:
+                enqueue(db, "pr_score", st.project_id, campaign_id=camp.id)
+            db.commit()
+            return RedirectResponse(f"/crm/campaigns/{camp.id}?msg=Campaign launched with {r['added']} matching journalists. Fit scoring is running; "
+                                    f"new writers are being searched. Then click Draft pitches.", status_code=303)
+        else:
+            raise HTTPException(400)
+        db.commit()
+        return RedirectResponse(f"{back}?msg={msg}", status_code=303)

@@ -1860,3 +1860,4 @@ from app import prcrm_routes  # noqa: E402
 prcrm_routes.register(app, templates=templates, get_db=get_db, me=me, paginate=paginate)
 prcrm_routes.register_campaigns(app, templates=templates, get_db=get_db, me=me, enqueue=enqueue)
 prcrm_routes.register_inbox(app, templates=templates, get_db=get_db, me=me, enqueue=enqueue)
+prcrm_routes.register_stories(app, templates=templates, get_db=get_db, me=me, enqueue=enqueue)

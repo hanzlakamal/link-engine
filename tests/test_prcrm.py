@@ -248,3 +248,57 @@ def test_inbox_flow():
         c.post(f"/crm/inbox/{aid}/stage", data={"stage": "covered"})
         with SessionLocal() as s:
             assert s.get(PRCampaignMember, mid).stage == "covered"
+
+
+DS = {"app": "imagefix", "stores": 418, "period": {"from": "2026-11-01", "to": "2026-12-10"}, "sample_note": "Crawler sample.",
+      "metrics": [{"key": "missing_pct", "kind": "number", "overall": {"n": 418, "mean": 41.3, "median": 38.5, "pct_nonzero": 87.2},
+                   "by": {"country": [{"group": "US", "n": 200, "mean": 44.1, "median": 40, "pct_nonzero": 90.5}]}}],
+      "top_lists": {"examples": [{"name": "hero", "pct_of_stores": 12.4}]}}
+
+
+def test_factory_angles_drop_invented_numbers(monkeypatch):
+    from app import ai, prfactory
+    monkeypatch.setattr(prfactory, "dataset", lambda app: DS)
+    monkeypatch.setattr(ai, "complete_json", lambda *a, **k: {"angles": [
+        {"headline": "87% of Shopify stores miss alt text", "angle": "a", "beats": ["Ecommerce", "Accessibility"], "why_now": "w",
+         "facts": ["87.2% of 418 stores have images without alt text", "US stores: median 40% of images missing alt text", "Half of all stores lose 3,000 sales"]},
+        {"headline": "Made up", "angle": "b", "beats": [], "why_now": "", "facts": ["93% of stores are invisible", "77.7% fail"]}]})
+    assert "median 38.5" in prfactory.as_text(DS)
+    with SessionLocal() as s:
+        p = Project(name="P", domain="p.com")
+        s.add(p)
+        s.flush()
+        made = prfactory.suggest_angles(s, p, "imagefix")
+        assert len(made) == 1, "angle with invented numbers dropped"
+        st = made[0]
+        assert st.status == "idea" and st.data["dropped_facts"] == 1 and "3,000" not in st.facts and st.data["beats"] == ["ecommerce", "accessibility"]
+
+
+def test_factory_screens(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app import prfactory
+    from app.main import app
+    from app.models import Job, PRCampaign, PRStory
+    monkeypatch.setattr(prfactory, "apps", lambda: [{"app": "imagefix", "stores": 418}])
+    with TestClient(app) as c:
+        c.post("/login", data={"email": "admin@test.com", "password": "pw"})
+        c.post("/media/import", data={"text": CSV, "step": "run", "map_0": "name", "map_1": "email", "map_2": "outlet", "map_3": "outlet_domain", "map_4": "beats"})
+        with SessionLocal() as s:
+            p = Project(name="P", domain="p.com")
+            s.add(p)
+            s.flush()
+            st = PRStory(project_id=p.id, kind="data", status="idea", title="Alt text study", angle="a", facts="- f", data={"beats": ["shopify", "retail"]})
+            s.add(st)
+            s.commit()
+            pid, sid = p.id, st.id
+        r = c.get("/crm/stories")
+        assert "Alt text study" in r.text and "imagefix · 418 stores" in r.text
+        c.post("/crm/stories/do/angles", data={"project_id": pid, "app": "imagefix"})
+        r = c.get(f"/crm/stories/{sid}")
+        assert "journalists in the database match" in r.text
+        r = c.post("/crm/stories/do/launch", data={"story_id": sid, "beats": "shopify, retail", "find": "1"}, follow_redirects=False)
+        assert r.status_code == 303 and "2%20matching" in r.headers["location"].replace(" ", "%20")
+        with SessionLocal() as s:
+            assert s.query(PRCampaign).one().story_id == sid
+            assert {j.type for j in s.query(Job)} >= {"pr_factory_angles", "pr_find_journalists", "pr_score"}

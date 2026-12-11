@@ -819,3 +819,23 @@ def _pr_score(s, project, payload):
     n = prcampaigns.score_members(s, camp, s.scalars(q.limit(400)).all())
     pipeline.event(s, project.id, f"PR campaign '{camp.name}': fit scored for {n} journalists.", "info")
     return {"scored": n}
+
+
+@job("pr_factory_angles")
+def _pr_factory_angles(s, project, payload):
+    from app import prfactory
+    made = prfactory.suggest_angles(s, project, payload["app"], int(payload.get("n") or 6))
+    pipeline.event(s, project.id, f"Data-story factory: {len(made)} story angles from {payload['app']} data (PR CRM > Data stories).", "action")
+    return {"angles": len(made)}
+
+
+@job("pr_factory_build")
+def _pr_factory_build(s, project, payload):
+    from app import prfactory
+    from app.models import PRStory
+    st = s.get(PRStory, payload["story_id"])
+    if not st or st.project_id != project.id:
+        return {"skipped": True}
+    prfactory.build_story(s, st)
+    pipeline.event(s, project.id, f"Press release and data page ready: {st.title[:60]}", "action")
+    return {"ok": True}

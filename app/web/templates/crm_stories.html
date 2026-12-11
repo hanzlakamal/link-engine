@@ -1,0 +1,49 @@
+{% extends "crm_base.html" %}{% from "_ic.html" import ic %}
+{% block title %}{{ st.title if view == 'story' else 'Data stories' }}{% endblock %}
+{% block heading %}{% if view == 'story' %}<a href="/crm/stories" class="muted" style="font-weight:500">Data stories</a> / {{ 'Idea' if st.status == 'idea' else 'Story' }}{% else %}Data stories{% endif %}{% endblock %}
+{% block body %}
+{% if view == 'list' %}
+<div class="card" style="margin-bottom:16px"><div class="card-h"><h2>{{ ic('bolt') }} Find story angles in our data</h2></div><div class="card-b">
+<p class="cell-sub" style="margin-top:0">Uses App Promoter's audits of real Shopify stores: numbers nobody else has. The AI suggests angles and every number is checked against the data; any angle whose numbers don't match is dropped.</p>
+{% if apps_err %}<div class="banner bad">Can't reach App Promoter: {{ apps_err }}</div>{% endif %}
+<form method="post" action="/crm/stories/do/angles" class="row" style="gap:8px;flex-wrap:wrap">
+<select class="input" name="project_id" style="width:auto" required>{% for p in shell.projects %}<option value="{{ p.id }}" {{ 'selected' if shell.pid == p.id }}>{{ p.name }}</option>{% endfor %}</select>
+<select class="input" name="app" style="width:auto" required>{% for a in apps %}<option value="{{ a.app }}">{{ a.app }} · {{ a.stores }} stores</option>{% endfor %}</select>
+<select class="input" name="n" style="width:auto"><option value="4">4 angles</option><option value="6" selected>6 angles</option><option value="10">10 angles</option></select>
+<button class="btn primary" {{ 'disabled' if not apps }}>Find angles</button></form>
+{% if busy %}<div class="banner" style="margin-top:10px">Working on {{ busy|length }} task(s). Refresh in a minute.</div>{% endif %}</div></div>
+{% set ideas = rows|selectattr('status','equalto','idea')|list %}{% set active = rows|selectattr('status','equalto','active')|list %}
+{% if ideas %}<h3 style="margin:0 0 10px">Ideas ({{ ideas|length }})</h3><div class="grid g-3" style="margin-bottom:20px">{% for s in ideas %}
+<a class="card" href="/crm/stories/{{ s.id }}" style="color:inherit;display:block"><div class="card-b"><div class="cell-main" style="white-space:normal;margin-bottom:6px">{{ s.title }}</div>
+<div class="cell-sub" style="white-space:normal">{{ s.angle }}</div><div class="row" style="gap:4px;margin-top:8px;flex-wrap:wrap">{% for b in (s.data or {}).get('beats', []) %}<span class="pill plain">{{ b }}</span>{% endfor %}</div>
+<div class="cell-sub" style="margin-top:6px">{{ names.get(s.project_id) }} · {{ (s.data or {}).get('app','') }}</div></div></a>{% endfor %}</div>{% endif %}
+<h3 style="margin:0 0 10px">Stories</h3>
+<div class="table-wrap"><table class="t"><thead><tr><th>Story</th><th>Kind</th><th>Project</th><th>Press release</th><th>Created</th></tr></thead><tbody>
+{% for s in active %}<tr onclick="location='/crm/stories/{{ s.id }}'"><td style="white-space:normal"><div class="cell-main">{{ s.title }}</div></td><td><span class="pill plain">{{ s.kind }}</span></td><td>{{ names.get(s.project_id) }}</td>
+<td>{{ ic('check') if (s.data or {}).get('press_release') else '' }}</td><td class="cell-sub">{{ s.created_at.strftime('%d %b') }}</td></tr>
+{% else %}<tr><td colspan="5"><div class="empty">No stories yet. Find angles above, or write one in a campaign.</div></td></tr>{% endfor %}</tbody></table></div>
+
+{% else %}{% set d = st.data or {} %}
+{% if busy %}<div class="banner" style="margin-bottom:12px">Writing… refresh in a minute.</div>{% endif %}
+<div class="grid g-main" style="align-items:start">
+<form method="post" action="/crm/stories/do/save" class="card"><input type="hidden" name="story_id" value="{{ st.id }}"><div class="card-b stack" style="gap:10px">
+<label class="field">Headline<input class="input" name="title" value="{{ st.title }}"></label>
+<label class="field">Angle<textarea class="input" name="angle" rows="2" style="height:auto;padding:8px">{{ st.angle }}</textarea></label>
+<label class="field">Facts (checked against the data){% if d.get('dropped_facts') %} <span class="pill warn">{{ d.dropped_facts }} unverifiable fact(s) removed</span>{% endif %}<textarea class="input" name="facts" rows="7" style="height:auto;padding:8px;font-size:13px">{{ st.facts }}</textarea></label>
+{% if d.get('why_now') %}<div class="cell-sub"><b>Why now:</b> {{ d.why_now }}</div>{% endif %}
+<label class="field">Press release{% if not d.get('press_release') %}<span class="help">Not written yet: click “Write press release + data page”.</span>{% endif %}<textarea class="input" name="press_release" rows="12" style="height:auto;padding:8px;line-height:1.5">{{ d.get('press_release','') }}</textarea></label>
+<label class="field">Data page HTML (paste into the client's site, then put its URL below)<textarea class="input" name="landing_html" id="lh" rows="8" style="height:auto;padding:8px;font-family:monospace;font-size:12px">{{ d.get('landing_html','') }}</textarea></label>
+{% if d.get('landing_html') %}<div class="row" style="gap:8px"><button type="button" class="btn sm" onclick="navigator.clipboard.writeText(document.getElementById('lh').value);this.textContent='Copied'">Copy HTML</button>
+<button type="button" class="btn sm" onclick="const w=window.open('','_blank');w.document.write(document.getElementById('lh').value)">Preview</button></div>{% endif %}
+<label class="field">Published data page URL (journalists link here)<input class="input" name="asset_url" value="{{ st.asset_url or d.get('asset_url','') }}" placeholder="https://{{ project.domain if project else 'brand.com' }}/research/..."></label>
+<div class="row" style="gap:8px"><button class="btn primary">Save</button><button class="btn" formaction="/crm/stories/do/build">{{ ic('bolt') }}{{ 'Rewrite' if d.get('press_release') else 'Write' }} press release + data page</button>
+<span style="flex:1"></span><button class="btn ghost danger" formaction="/crm/stories/do/archive">Archive</button></div></div></form>
+<form method="post" action="/crm/stories/do/launch" class="card" style="position:sticky;top:76px"><input type="hidden" name="story_id" value="{{ st.id }}"><div class="card-h"><h2>{{ ic('target') }} Launch campaign</h2></div><div class="card-b stack" style="gap:10px">
+<label class="field">Campaign name<input class="input" name="name" value="{{ st.title[:80] }}"></label>
+<label class="field">Journalist beats<input class="input" name="beats" value="{{ (d.get('beats') or [])|join(', ') }}"><span class="help">{{ n_match }} journalists in the database match these beats now.</span></label>
+<label class="field">Outlet DR at least<input class="input" name="dr_min" placeholder="e.g. 40"></label>
+<label class="cell-sub"><input type="checkbox" name="find" checked> Also search for new writers on these beats</label>
+<p class="cell-sub" style="margin:0">Creates the campaign, adds matching journalists, scores fit with AI. You then draft and approve the pitches; nothing sends without your OK.</p>
+<button class="btn primary">Launch campaign</button></div></form></div>
+{% endif %}
+{% endblock %}

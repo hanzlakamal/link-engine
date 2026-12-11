@@ -13,6 +13,7 @@
 <nav class="nav">
 <div class="nav-label">Work</div>
 <a href="/crm" class="{{ 'on' if path == '/crm' }}">{{ ic('home') }}<span>Dashboard</span></a>
+<a href="/crm/stories" class="{{ 'on' if path.startswith('/crm/stories') }}">{{ ic('chart') }}<span>Data stories</span></a>
 <a href="/crm/campaigns" class="{{ 'on' if path.startswith('/crm/campaigns') }}">{{ ic('target') }}<span>Campaigns</span></a>
 <a href="/crm/inbox" class="{{ 'on' if path.startswith('/crm/inbox') }}">{{ ic('inbox') }}<span>Inbox</span>{% if c.inbox %}<span class="count hot">{{ c.inbox }}</span>{% endif %}</a>
 <a href="/crm/requests" class="{{ 'on' if path.startswith('/crm/requests') }}">{{ ic('bolt') }}<span>Requests</span>{% if c.requests %}<span class="count hot">{{ c.requests }}</span>{% endif %}</a>

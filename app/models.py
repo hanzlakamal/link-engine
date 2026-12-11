@@ -403,7 +403,8 @@ class PRStory(Base):
     angle: Mapped[str] = mapped_column(Text, default="")
     facts: Mapped[str] = mapped_column(Text, default="")
     asset_url: Mapped[str] = mapped_column(Text, default="")
-    status: Mapped[str] = mapped_column(String(20), default="active", index=True)  # active | archived
+    status: Mapped[str] = mapped_column(String(20), default="active", index=True)  # idea | active | archived
+    data: Mapped[dict] = mapped_column(JSON, default=dict)  # factory: app, beats, why_now, press_release, landing_html
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 

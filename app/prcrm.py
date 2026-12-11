@@ -196,8 +196,8 @@ def query(s: Session, f: dict, project_id: int | None = None) -> Select:
         like = f"%{t}%"
         q = q.where(or_(func.lower(PRJournalist.name).like(like), PRJournalist.email.like(like), func.lower(PROutlet.name).like(like),
                         PROutlet.domain.like(like), func.lower(PRJournalist.role).like(like)))
-    if b := (f.get("beat") or "").strip().lower():
-        q = q.where(func.lower(cast(PRJournalist.beats, Text)).like(f"%{b}%"))
+    if b := (f.get("beat") or "").strip().lower():  # "a|b" = any of these beats
+        q = q.where(or_(*[func.lower(cast(PRJournalist.beats, Text)).like(f"%{x.strip()}%") for x in b.split("|") if x.strip()]))
     if tg := (f.get("tag") or "").strip():
         q = q.where(cast(PRJournalist.tags, Text).like(f'%"{tg}"%'))
     if c := (f.get("country") or "").strip().upper():
