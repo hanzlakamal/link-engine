@@ -805,8 +805,6 @@ def main() -> None:
             time.sleep(get_settings().worker_poll_seconds)
 
 
-if __name__ == "__main__":
-    main()
 
 
 @job("pr_score")
@@ -866,3 +864,7 @@ def _pr_request_draft(s, project, payload):
         return {"skipped": True}
     prrequests.draft_answer(s, opp)
     return {"ok": True}
+
+
+if __name__ == "__main__":
+    main()

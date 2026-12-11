@@ -412,3 +412,9 @@ def test_trends_dataset():
     assert "Texas: 'first dance songs' 70%" in d["text"] and "Wyoming" not in d["text"] and d["stores"] == 2
     assert "first dance songs: peaks in June (80), 4.0x the lowest month January (20)" in d["text"]
     assert prfactory.fact_ok("In Ohio, wedding entrance songs win with 80% of interest", prfactory.allowed_numbers(d))
+
+
+def test_worker_main_is_last_so_all_jobs_register():
+    """The worker runs as a script: any @job defined after the __main__ block is never registered in production."""
+    src = open("app/worker.py", encoding="utf-8").read()
+    assert src.rstrip().endswith('if __name__ == "__main__":\n    main()')
