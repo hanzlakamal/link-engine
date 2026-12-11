@@ -60,14 +60,16 @@ document.getElementById('bf').onsubmit=()=>act.value!=='delete'||confirm('Delete
 </script>
 
 {% elif view == 'outlets' %}
-<form class="toolbar" method="get"><input class="input search-in" name="q" value="{{ f.q }}" placeholder="Outlet or domain"><button class="btn">Search</button></form>
-<div class="table-wrap"><table class="t"><thead><tr><th>Outlet</th><th class="r">Journalists</th><th>DR</th><th>Type</th><th>Country</th><th>Beats</th><th></th></tr></thead><tbody>
+<form class="toolbar" method="get"><input class="input search-in" name="q" value="{{ f.q }}" placeholder="Outlet or domain"><input type="hidden" name="size" value="{{ f.size }}"><button class="btn">Search</button>
+<span class="chips" style="margin:0 0 0 8px">{% for k, l in [('','All'),('mega','Mega · top 1k'),('major','Major · top 10k'),('large','Large · top 50k'),('ranked','Any ranked')] %}<a class="chip {{ 'on' if f.size==k }}" href="/media/outlets?size={{ k }}{{ '&q=' ~ f.q if f.q }}">{{ l }}</a>{% endfor %}</span></form>
+<div class="table-wrap"><table class="t"><thead><tr><th>Outlet</th><th>Site size</th><th class="r">Journalists</th><th>DR</th><th>Type</th><th>Country</th><th>Beats</th><th></th></tr></thead><tbody>
 {% for o in rows %}<tr><td><form id="o{{ o.id }}" method="post" action="/media/outlets/{{ o.id }}"><input type="hidden" name="back" value="/media/outlets?page={{ pg.page }}{{ extra }}"></form>
 <input class="input" form="o{{ o.id }}" name="name" value="{{ o.name }}" style="width:180px;height:30px"><div class="cell-sub"><a href="https://{{ o.domain }}" target="_blank" rel="noopener">{{ o.domain }}</a></div></td>
+<td>{% if o.rank %}<span class="pill {{ 'ok' if o.rank <= 10000 else 'warn' if o.rank <= 50000 else 'plain' }}">{{ tier(o.rank) }}</span> <span class="cell-sub">#{{ '{:,}'.format(o.rank) }}</span>{% else %}<span class="cell-sub">—</span>{% endif %}{% if (o.data or {}).get('watch') %} <span class="pill plain" title="Feed watched by the radar">{{ ic('eye') }}</span>{% endif %}{% if (o.data or {}).get('hits') %}<div class="cell-sub">seen {{ o.data.hits }}× · {{ o.data.get('found_via','') }}</div>{% endif %}</td>
 <td class="r"><a href="/media?q={{ o.domain }}">{{ people.get(o.id, 0) }}</a></td><td><input class="input" form="o{{ o.id }}" name="dr" value="{{ o.dr|int if o.dr is not none else '' }}" style="width:60px;height:30px"></td>
 <td><select class="input" form="o{{ o.id }}" name="kind" style="width:auto;height:30px">{% for k in ['','news','magazine','blog','trade','podcast','tv','newsletter'] %}<option {{ 'selected' if o.kind==k }}>{{ k }}</option>{% endfor %}</select></td>
 <td><input class="input" form="o{{ o.id }}" name="country" value="{{ o.country }}" style="width:56px;height:30px"></td><td><input class="input" form="o{{ o.id }}" name="beats" value="{{ (o.beats or [])|join(', ') }}" style="width:190px;height:30px"></td><td><button class="btn sm" form="o{{ o.id }}">Save</button></td></tr>
-{% else %}<tr><td colspan="7"><div class="empty"><h3>No outlets yet</h3>They are created from journalists' email domains and imports.</div></td></tr>{% endfor %}
+{% else %}<tr><td colspan="8"><div class="empty"><h3>No outlets yet</h3>They are created from journalists' email domains, imports, and every site the news radar finds.</div></td></tr>{% endfor %}
 </tbody></table></div>
 {% if pg.pages > 1 %}<div class="pager"><span>{{ pg.total }} · page {{ pg.page }} of {{ pg.pages }}</span>{% if pg.page > 1 %}<a class="btn sm" href="?page={{ pg.page - 1 }}{{ extra }}">Previous</a>{% endif %}{% if pg.page < pg.pages %}<a class="btn sm" href="?page={{ pg.page + 1 }}{{ extra }}">Next</a>{% endif %}</div>{% endif %}
 

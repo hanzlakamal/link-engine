@@ -1,0 +1,44 @@
+{% extends "crm_base.html" %}{% from "_ic.html" import ic %}{% block title %}News radar{% endblock %}{% block heading %}News radar{% endblock %}
+{% block actions %}{% if qp %}<form method="post" action="/crm/radar-settings" style="display:inline"><input type="hidden" name="project_id" value="{{ qp.id }}"><input type="hidden" name="topics" value="{{ (ps.topics or [])|join('\n') }}"><input type="hidden" name="feeds" value="{{ (ps.radar_feeds or [])|join('\n') }}">{% if ps.news_watch %}<input type="hidden" name="news_watch" value="on">{% endif %}<button class="btn primary" name="scan" value="1">{{ ic('refresh') }}Scan now</button></form>{% endif %}{% endblock %}
+{% block body %}
+<div class="grid g-4" style="margin-bottom:16px">
+{% for label, val, sub in [('Fresh stories', kpi.fresh, 'last 72 hours, on your topics'), ('Strong chances', kpi.strong, 'AI fit score 70+'), ('On big sites', kpi.big, 'top 10k websites worldwide'), ('Sites discovered', kpi.found, kpi.found_big ~ ' big ones · ' ~ kpi.watched ~ ' feeds auto-watched')] %}
+<div class="card kpi"><div class="label">{{ label }}</div><div class="value">{{ val }}</div><div class="sub">{{ sub }}</div></div>{% endfor %}</div>
+<div class="grid g-2" style="margin-bottom:16px">
+{% set mx = (by_ch|map(attribute=1)|max) if by_ch else 1 %}
+<div class="card"><div class="card-h"><h2>Where stories came from</h2></div><div class="card-b stack" style="gap:7px">
+{% for name, n in by_ch %}<div style="display:grid;grid-template-columns:130px 1fr 36px;gap:10px;align-items:center;font-size:13px"><span class="ellipsis">{{ name }}</span><div style="background:var(--line);border-radius:4px;height:10px"><div style="width:{{ (n / mx * 100)|round }}%;height:10px;border-radius:4px;background:var(--accent)"></div></div><span class="r cell-sub">{{ n }}</span></div>
+{% else %}<p class="cell-sub" style="margin:0">Nothing yet: add topics and scan.</p>{% endfor %}</div></div>
+{% set tm = (by_tier|map(attribute=1)|max) or 1 %}
+<div class="card"><div class="card-h"><h2>Size of the sites</h2><span class="cell-sub" style="margin-left:auto">global traffic rank</span></div><div class="card-b stack" style="gap:7px">
+{% for t, n in by_tier %}<div style="display:grid;grid-template-columns:130px 1fr 36px;gap:10px;align-items:center;font-size:13px"><span>{{ t }}{% if t=='Mega' %} <span class="cell-sub">top 1k</span>{% elif t=='Major' %} <span class="cell-sub">top 10k</span>{% elif t=='Large' %} <span class="cell-sub">top 50k</span>{% endif %}</span><div style="background:var(--line);border-radius:4px;height:10px"><div style="width:{{ (n / tm * 100)|round }}%;height:10px;border-radius:4px;background:{{ 'var(--ok)' if t in ('Mega','Major') else 'var(--info)' if t in ('Large','Mid') else 'var(--muted)' }}"></div></div><span class="r cell-sub">{{ n }}</span></div>{% endfor %}</div></div>
+</div>
+<div class="chips">{% for k, l in [('strong','Strong chances'),('big','Big sites'),('trending','Trending now'),('all','Everything')] %}<a class="chip {{ 'on' if view==k }}" href="/crm/radar?view={{ k }}{{ '&topic=' ~ topic if topic }}">{{ l }}</a>{% endfor %}
+{% if topics %}<select class="input" style="width:auto;height:30px;margin-left:8px" onchange="location='/crm/radar?view={{ view }}&topic='+encodeURIComponent(this.value)"><option value="">All topics</option>{% for t in topics %}<option {{ 'selected' if t==topic }}>{{ t }}</option>{% endfor %}</select>{% endif %}</div>
+<div class="grid g-main" style="align-items:start">
+<div class="stack">
+{% for o in rows %}{% set d = o.data or {} %}{% set age = ((now - (o.created_at if o.created_at.tzinfo else o.created_at.replace(tzinfo=now.tzinfo))).total_seconds() / 3600)|int %}
+<div class="card"><div class="card-b stack" style="gap:8px">
+<div class="row" style="gap:10px;align-items:flex-start">
+<div title="AI fit score" style="flex:none;width:42px;height:42px;border-radius:50%;display:grid;place-items:center;font-weight:650;font-size:14px;border:3px solid {{ 'var(--ok)' if o.score >= 80 else 'var(--warn)' if o.score >= 60 else 'var(--line)' }}">{{ o.score|int if d.get('triage')=='done' else '…' }}</div>
+<div style="flex:1;min-width:0"><a href="{{ o.url or '#' }}" target="_blank" rel="noopener" class="cell-main" style="white-space:normal">{{ o.title }}</a>
+<div class="cell-sub">{{ o.domain }}{% if d.get('tier') %} · <span class="pill {{ 'ok' if d.tier in ('Mega','Major') else 'plain' }}">{{ d.tier }}</span>{% endif %} · {{ d.get('channel') or '' }} · {{ age }}h ago · {{ d.get('topic','') }}{% if not shell.pid %} · {{ names.get(o.project_id) }}{% endif %}</div></div>
+{% if d.get('urgency') %}<span class="pill {{ 'bad' if d.urgency=='now' else 'warn' if d.urgency=='today' else 'plain' }}">{{ d.urgency }}</span>{% endif %}</div>
+{% if d.get('angle') %}<div style="font-size:13.5px"><b>Our angle:</b> {{ d.angle }}</div>{% endif %}
+{% if d.get('quote') %}<div class="cell-sub" style="white-space:pre-wrap;border-left:3px solid var(--line);padding-left:10px;font-style:italic" id="q{{ o.id }}">{{ d.quote }}</div>{% endif %}
+<form method="post" class="row" style="gap:6px">{% if o.status == 'in_progress' %}<span class="pill plain">Pitch in progress</span>{% elif o.url %}<button class="btn sm primary" formaction="/crm/radar/{{ o.id }}/pitch">{{ ic('send') }}Pitch the writer</button>{% endif %}
+{% if d.get('quote') %}<button type="button" class="btn sm" onclick="navigator.clipboard.writeText(document.getElementById('q{{ o.id }}').innerText);this.textContent='Copied'">Copy quote</button>{% endif %}
+<span style="flex:1"></span><button class="btn sm ghost" formaction="/crm/radar/{{ o.id }}/dismiss">{{ ic('x') }}Dismiss</button></form>
+</div></div>
+{% else %}<div class="card"><div class="empty"><h3>Nothing here right now</h3>The radar scans news sites, Google News, Bing News, GDELT, 65+ big sites and Google trending searches every 30 minutes for the topics on the right.</div></div>{% endfor %}
+</div>
+<div class="stack">
+{% if qp %}<form method="post" action="/crm/radar-settings" class="card"><input type="hidden" name="project_id" value="{{ qp.id }}"><div class="card-h"><h2>Radar · {{ qp.name }}</h2></div><div class="card-b stack" style="gap:8px">
+<label class="row" style="gap:8px"><input type="checkbox" name="news_watch" {{ 'checked' if ps.news_watch }}> Scan every 30 minutes</label>
+<label class="field">Topics (one per line, max 15)<textarea class="input" name="topics" rows="6" style="height:auto;padding:8px" placeholder="wedding music&#10;wedding dj&#10;first dance">{{ (ps.topics or [])|join('\n') }}</textarea></label>
+<label class="field">Extra sites to watch (RSS links, optional)<textarea class="input" name="feeds" rows="3" style="height:auto;padding:8px" placeholder="https://example.com/feed">{{ (ps.radar_feeds or [])|join('\n') }}</textarea></label>
+<p class="cell-sub" style="margin:0">Big sites that keep appearing for your topics get their feed added automatically. Expert lines come from the quote bank on the Requests page.</p>
+<div class="row" style="gap:6px"><button class="btn">Save</button><button class="btn primary" name="scan" value="1">Save + scan now</button></div></div></form>
+{% else %}<div class="card"><div class="card-b cell-sub">Pick a project (top left) to set its radar topics.</div></div>{% endif %}
+</div></div>
+{% endblock %}

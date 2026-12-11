@@ -25,6 +25,7 @@ def register(app, *, templates, get_db, me, paginate):
 
     from app.worker import enqueue as _enq
     register_shell(app, templates=templates, get_db=get_db, enqueue_fn=_enq)
+    register_radar(app, templates=templates, get_db=get_db, enqueue_fn=_enq)
 
     def pid_of(f: dict) -> int | None:
         return int(f["project"]) if str(f.get("project") or "").isdigit() else None
@@ -49,15 +50,19 @@ def register(app, *, templates, get_db, me, paginate):
             "n_outlets": db.scalar(select(func.count(PROutlet.id))) or 0})
 
     @app.get("/media/outlets", response_class=HTMLResponse)
-    def outlets(request: Request, page: int = 1, q: str = "", db: Session = Depends(get_db)):
+    def outlets(request: Request, page: int = 1, q: str = "", size: str = "", db: Session = Depends(get_db)):
         n = (select(PRJournalist.outlet_id, func.count(PRJournalist.id).label("n")).group_by(PRJournalist.outlet_id).subquery())
-        stmt = select(PROutlet).outerjoin(n, n.c.outlet_id == PROutlet.id).order_by(PROutlet.dr.desc().nulls_last(), n.c.n.desc().nulls_last())
+        stmt = select(PROutlet).outerjoin(n, n.c.outlet_id == PROutlet.id).order_by(PROutlet.rank.asc().nulls_last(), PROutlet.dr.desc().nulls_last(), n.c.n.desc().nulls_last())
+        lim = {"mega": 1_000, "major": 10_000, "large": 50_000, "ranked": 300_000}.get(size)
+        if lim:
+            stmt = stmt.where(PROutlet.rank.is_not(None), PROutlet.rank <= lim)
         if q:
             stmt = stmt.where(PROutlet.domain.like(f"%{q.lower()}%") | func.lower(PROutlet.name).like(f"%{q.lower()}%"))
         rows, pg = paginate(stmt, page, db)
         people = dict(db.execute(select(PRJournalist.outlet_id, func.count()).where(PRJournalist.outlet_id.in_([o.id for o in rows])).group_by(PRJournalist.outlet_id)).all()) if rows else {}
         return templates.TemplateResponse(request, "media.html", {"shell": shell(db, request), "view": "outlets", "rows": rows, "pg": pg, "people": people,
-                                                                  "f": {"q": q}, "extra": f"&q={q}" if q else ""})
+                                                                  "f": {"q": q, "size": size}, "extra": (f"&q={q}" if q else "") + (f"&size={size}" if size else ""),
+                                                                  "tier": __import__("app.prsites", fromlist=["tier"]).tier})
 
     @app.post("/media/outlets/{oid}")
     async def outlet_save(oid: int, request: Request, db: Session = Depends(get_db)):
@@ -217,12 +222,15 @@ def shell(db: Session, request: Request) -> dict:
     from app.models import Opportunity
     c = request.cookies.get("crm_pid", "")
     pid = int(c) if c.isdigit() else None
+    from datetime import timedelta
     rq = select(func.count(Opportunity.id)).where(Opportunity.kind == "pr_request", Opportunity.status.in_(("new", "approved")))
+    rd = select(func.count(Opportunity.id)).where(Opportunity.kind == "pr_news", Opportunity.status == "new", Opportunity.score >= 70,
+                                                  Opportunity.created_at >= prcrm.now() - timedelta(hours=72))
     if pid:
-        rq = rq.where(Opportunity.project_id == pid)
+        rq, rd = rq.where(Opportunity.project_id == pid), rd.where(Opportunity.project_id == pid)
     return {"projects": db.scalars(select(Project).order_by(Project.name)).all(), "pid": pid,
             "counts": {"people": db.scalar(select(func.count(PRJournalist.id)).where(PRJournalist.do_not_contact.is_(False))) or 0,
-                       "outlets": db.scalar(select(func.count(PROutlet.id))) or 0, "requests": db.scalar(rq) or 0,
+                       "outlets": db.scalar(select(func.count(PROutlet.id))) or 0, "requests": db.scalar(rq) or 0, "radar": db.scalar(rd) or 0,
                        "inbox": prinbox_count(db, pid)}}
 
 
@@ -633,3 +641,70 @@ def register_search_study(app, *, get_db, enqueue):
         enqueue(db, "pr_search_study", pid, keywords=kws, source="dataforseo", n=int(fm.get("n") or 6))
         db.commit()
         return RedirectResponse(f"/crm/stories?msg=Search study running (about ${need:.2f} of DataForSEO credit). Angles appear here in a few minutes.", status_code=303)
+
+
+def register_radar(app, *, templates, get_db, enqueue_fn):
+    """/crm/radar: newsjacking desk. Fresh articles on the project's topics from news + big sites, AI-scored with a ready quote."""
+    from datetime import timedelta
+
+    from app import pr, prsites
+    from app.models import Opportunity
+
+    @app.get("/crm/radar", response_class=HTMLResponse)
+    def radar(request: Request, view: str = "strong", topic: str = "", db: Session = Depends(get_db)):
+        sh = shell(db, request)
+        since = prcrm.now() - timedelta(hours=72)
+        q = select(Opportunity).where(Opportunity.kind == "pr_news", Opportunity.created_at >= since, Opportunity.status.in_(("new", "approved", "in_progress")))
+        if sh["pid"]:
+            q = q.where(Opportunity.project_id == sh["pid"])
+        allrows = db.scalars(q.order_by(Opportunity.created_at.desc()).limit(1500)).all()
+        big = lambda o: ((o.data or {}).get("rank") or 10**9) <= 10_000  # noqa: E731
+        rows = [o for o in allrows if (not topic or (o.data or {}).get("topic") == topic)]
+        rows = {"strong": [o for o in rows if (o.score or 0) >= 70], "big": [o for o in rows if big(o)],
+                "trending": [o for o in rows if (o.data or {}).get("trending")], "all": rows}.get(view, rows)
+        rows = sorted(rows, key=lambda o: (-(o.score or 0), (o.data or {}).get("rank") or 10**9))[:200]
+        by_ch, by_tier = {}, {}
+        for o in allrows:
+            d = o.data or {}
+            by_ch[d.get("channel") or d.get("source") or "other"] = by_ch.get(d.get("channel") or d.get("source") or "other", 0) + 1
+            by_tier[d.get("tier") or "Small / unranked"] = by_tier.get(d.get("tier") or "Small / unranked", 0) + 1
+        week = prcrm.now() - timedelta(days=7)
+        found = [o for o in db.scalars(select(PROutlet).where(PROutlet.created_at >= week))]
+        p = db.get(Project, sh["pid"]) if sh["pid"] else None
+        return templates.TemplateResponse(request, "crm_radar.html", {
+            "shell": sh, "rows": rows, "view": view, "topic": topic, "names": {x.id: x.name for x in sh["projects"]},
+            "kpi": {"fresh": len(allrows), "strong": sum(1 for o in allrows if (o.score or 0) >= 70), "big": sum(1 for o in allrows if big(o)),
+                    "found": len(found), "found_big": sum(1 for o in found if o.rank and o.rank <= 50_000), "watched": len(prsites.watched_feeds(db))},
+            "by_ch": sorted(by_ch.items(), key=lambda x: -x[1])[:10], "by_tier": [(t, by_tier.get(t, 0)) for t in ["Mega", "Major", "Large", "Mid", "Small / unranked"]],
+            "topics": sorted({(o.data or {}).get("topic") for o in allrows if (o.data or {}).get("topic")}), "now": prcrm.now(),
+            "qp": p, "ps": pr.settings(p) if p else {}})
+
+    @app.post("/crm/radar/{oid}/{action}")
+    def radar_do(oid: int, action: str, request: Request, db: Session = Depends(get_db)):
+        o = db.get(Opportunity, oid)
+        if not o or o.kind != "pr_news":
+            raise HTTPException(404)
+        if action == "pitch":
+            enqueue_fn(db, "pr_news_pitch", o.project_id, opportunity_id=o.id)
+            o.status, msg = "in_progress", "Finding the writer and drafting the pitch: it lands in Campaign drafts / approvals"
+        elif action == "dismiss":
+            o.status, msg = "rejected", "Dismissed"
+        else:
+            raise HTTPException(400)
+        db.commit()
+        return RedirectResponse(f"/crm/radar?msg={msg}", status_code=303)
+
+    @app.post("/crm/radar-settings")
+    async def radar_settings(request: Request, db: Session = Depends(get_db)):
+        import json as _json
+        fm = await request.form()
+        p = db.get(Project, int(fm.get("project_id") or 0)) or (_ for _ in ()).throw(HTTPException(404))
+        st = _json.loads(_json.dumps(p.settings or {}))
+        st["pr"] = {**st.get("pr", {}), "topics": [t.strip() for t in str(fm.get("topics") or "").replace(",", "\n").splitlines() if t.strip()][:15],
+                    "news_watch": fm.get("news_watch") == "on",
+                    "radar_feeds": [u.strip() for u in str(fm.get("feeds") or "").splitlines() if u.strip().startswith("http")][:50]}
+        p.settings = st
+        if fm.get("scan"):
+            enqueue_fn(db, "pr_news_watch", p.id)
+        db.commit()
+        return RedirectResponse(f"/crm/radar?msg={'Scanning now: results in a few minutes' if fm.get('scan') else 'Saved'}", status_code=303)

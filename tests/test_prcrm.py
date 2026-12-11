@@ -418,3 +418,54 @@ def test_worker_main_is_last_so_all_jobs_register():
     """The worker runs as a script: any @job defined after the __main__ block is never registered in production."""
     src = open("app/worker.py", encoding="utf-8").read()
     assert src.rstrip().endswith('if __name__ == "__main__":\n    main()')
+
+
+def test_news_radar(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    from fastapi.testclient import TestClient
+
+    from app import ai, prradar, prsites
+    from app.main import app
+    from app.models import Job, Opportunity, PROutlet
+    now = datetime.now(timezone.utc)
+    rss = f"""<rss><channel><item><title>Wedding music trends for 2027</title><link>https://www.vogue.com/a/wedding-music</link>
+    <pubDate>{(now - timedelta(hours=3)).strftime('%a, %d %b %Y %H:%M:%S GMT')}</pubDate><description>DJs say...</description></item>
+    <item><title>Old wedding story</title><link>https://smallblog.net/x</link><pubDate>Mon, 01 Jan 2024 00:00:00 GMT</pubDate></item></channel></rss>"""
+    items = prradar.parse_rss(rss, "Vogue")
+    assert items[0]["source"] == "vogue.com" and prradar.matches(items[0], "wedding music") and not prradar.matches(items[0], "pest control")
+    assert len(prradar.dedupe(items, "wedding music")) == 1, "stale item dropped"
+    monkeypatch.setattr(prsites, "_ranks", {"vogue.com": 900, "bbc.co.uk": 80})
+    assert prsites.rank("news.bbc.co.uk") == 80 and prsites.tier(900) == "Mega" and prsites.tier(None) == ""
+    monkeypatch.setattr(prradar, "fetch_news", lambda c, t, country="US": [])
+    monkeypatch.setattr(prradar, "outlet_items", lambda c, feeds: [{**i, "channel": "Vogue"} for i in items])
+    monkeypatch.setattr(prradar, "trending", lambda c, geo="US": [])
+    monkeypatch.setattr(prsites, "auto_watch", lambda s, c, limit=5: [])
+    monkeypatch.setattr(ai, "complete_json", lambda prompt, fields, **k: {"items": [{"id": prompt.split("id=")[1].split(":")[0], "score": "85", "urgency": "today",
+                                                                                   "angle": "DJ view", "quote": "Couples now...", "beats": ["Weddings"]}]})
+    with SessionLocal() as s:
+        p = Project(name="Hollywood DJ", domain="hollywooddj.com", settings={"pr": {"topics": ["wedding music"], "news_watch": True}})
+        s.add(p)
+        s.flush()
+        made, tr = prradar.scan(s, p, ["wedding music"], use_gdelt=False)
+        assert len(made) == 1 and made[0].data["tier"] == "Mega"
+        prradar.triage(s, p, made, tr)
+        assert made[0].score == 85 and made[0].data["quote"]
+        ol = s.query(PROutlet).filter_by(domain="vogue.com").one()
+        assert ol.rank == 900 and ol.data["hits"] == 1
+        again, _ = prradar.scan(s, p, ["wedding music"], use_gdelt=False)
+        assert again == [], "no duplicates on rescan"
+        s.commit()
+        pid, oid = p.id, made[0].id
+    with TestClient(app) as c:
+        c.post("/login", data={"email": "admin@test.com", "password": "pw"})
+        c.cookies.set("crm_pid", str(pid))
+        r = c.get("/crm/radar")
+        assert r.status_code == 200 and "Wedding music trends" in r.text and "Couples now" in r.text
+        assert "Mega" in c.get("/media/outlets?size=mega").text
+        c.post(f"/crm/radar/{oid}/pitch")
+        c.post("/crm/radar-settings", data={"project_id": pid, "topics": "wedding music\nfirst dance", "news_watch": "on", "scan": "1"})
+        with SessionLocal() as s:
+            assert s.query(Job).filter_by(type="pr_news_pitch").count() == 1 and s.query(Job).filter_by(type="pr_news_watch").count() == 1
+            assert s.get(Project, pid).settings["pr"]["topics"] == ["wedding music", "first dance"]
+            assert s.get(Opportunity, oid).status == "in_progress"

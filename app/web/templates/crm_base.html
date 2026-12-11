@@ -16,6 +16,7 @@
 <a href="/crm/stories" class="{{ 'on' if path.startswith('/crm/stories') }}">{{ ic('chart') }}<span>Data stories</span></a>
 <a href="/crm/campaigns" class="{{ 'on' if path.startswith('/crm/campaigns') }}">{{ ic('target') }}<span>Campaigns</span></a>
 <a href="/crm/inbox" class="{{ 'on' if path.startswith('/crm/inbox') }}">{{ ic('inbox') }}<span>Inbox</span>{% if c.inbox %}<span class="count hot">{{ c.inbox }}</span>{% endif %}</a>
+<a href="/crm/radar" class="{{ 'on' if path.startswith('/crm/radar') }}">{{ ic('news') }}<span>News radar</span>{% if c.radar %}<span class="count hot">{{ c.radar }}</span>{% endif %}</a>
 <a href="/crm/requests" class="{{ 'on' if path.startswith('/crm/requests') }}">{{ ic('bolt') }}<span>Requests</span>{% if c.requests %}<span class="count hot">{{ c.requests }}</span>{% endif %}</a>
 <div class="nav-label">Database</div>
 <a href="/media" class="{{ 'on' if path == '/media' or path.startswith('/media/j') }}">{{ ic('users') }}<span>Prospects</span>{% if c.people %}<span class="count">{{ c.people }}</span>{% endif %}</a>

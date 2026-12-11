@@ -531,12 +531,15 @@ def _pr_pitch(s, project, payload):
 
 
 @job("pr_news_watch")
-def _pr_news(s, project, payload):
-    from app import pr
-
-    res = pr.news_watch(s, project)
-    pipeline.event(s, project.id, f"PR news watch: {res['new']} new articles" + (f" · issues: {res['errors'][0]}" if res["errors"] else ""), "info")
-    return res
+def _pr_news_watch(s, project, payload):
+    from app import pr, prradar
+    topics = pr.settings(project).get("topics") or []
+    made, trends = prradar.scan(s, project, topics)
+    n = prradar.triage(s, project, made, trends) if (made or trends) else 0
+    hot = [o for o in made if (o.score or 0) >= 70]
+    pipeline.event(s, project.id, f"News radar: {len(made)} fresh articles, {len(hot)} strong comment chances (PR CRM > Radar).",
+                   "action" if hot else "info")
+    return {"new": len(made), "triaged": n, "hot": len(hot)}
 
 
 @job("pr_news_pitch")
@@ -777,9 +780,9 @@ def pr_tick(s) -> int:
         if "pr" not in platform_cfg(p)["modules"] or not ps.get("news_watch") or not ps.get("topics"):
             continue
         last = s.scalar(select(Job.created_at).where(Job.project_id == p.id, Job.type == "pr_news_watch").order_by(Job.id.desc()).limit(1))
-        if last is not None and utcnow() - (last if last.tzinfo else last.replace(tzinfo=__import__("datetime").timezone.utc)) < timedelta(hours=23):
+        if last is not None and utcnow() - (last if last.tzinfo else last.replace(tzinfo=__import__("datetime").timezone.utc)) < timedelta(minutes=30):
             continue
-        enqueue(s, "pr_news_watch", p.id)
+        enqueue(s, "pr_news_watch", p.id)  # radar: free RSS every 30 min
         n += 1
     return n
 

@@ -417,6 +417,7 @@ class PROutlet(TimestampMixin, Base):
     kind: Mapped[str] = mapped_column(String(30), default="")  # news | magazine | blog | trade | podcast | tv
     country: Mapped[str] = mapped_column(String(8), default="", index=True)
     dr: Mapped[float | None] = mapped_column(Float, nullable=True, index=True)
+    rank: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)  # Tranco global rank (1 = biggest site)
     traffic: Mapped[int | None] = mapped_column(Integer, nullable=True)
     beats: Mapped[list] = mapped_column(JSON, default=list)
     data: Mapped[dict] = mapped_column(JSON, default=dict)
