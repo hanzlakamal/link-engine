@@ -181,8 +181,26 @@ def resolve_email(s: Session, j: PRJournalist, art: dict, outlet: PROutlet | Non
             break
 
 
+SECTION_SKIP = {"news", "article", "articles", "story", "stories", "uk", "us", "world", "en", "en-us", "en-gb", "amp", "p", "a", "post",
+                "posts", "blog", "content", "sites", "www", "index", "live", "video", "videos", "gallery", "home", "latest", "rss"}
+SECTION_MAP = {"sciencetech": "science and tech", "tvshowbiz": "entertainment", "femail": "lifestyle", "realestate": "real estate",
+               "lifeandstyle": "lifestyle", "homes": "home and garden", "home-garden": "home and garden", "style": "fashion and style"}
+
+
+def section_beat(url: str) -> str:
+    """Beat from the article's section, e.g. /style/..., /business/... (dates, ids and generic words skipped)."""
+    for seg in urlparse(url).path.lower().split("/")[1:6]:
+        if not seg or seg.isdigit():
+            continue  # /2026/12/10/
+        if seg in SECTION_SKIP or not re.fullmatch(r"[a-z][a-z-]{2,20}", seg) or seg.count("-") > 1:
+            return ""  # first real segment is generic or a slug: no section
+        return SECTION_MAP.get(seg, seg.replace("-", " "))
+    return ""
+
+
 def save(s: Session, art: dict, beat: str, budget: Budget, source: str = "harvest") -> tuple[PRJournalist | None, str]:
     from app import prsites
+    beat = beat or section_beat(art["url"])
     host = urlparse(art["url"]).netloc.lower().removeprefix("www.")
     outlet = prsites.note_outlet(s, host, source)
     if outlet and art.get("outlet") and outlet.name == outlet.domain:

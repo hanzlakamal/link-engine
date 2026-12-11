@@ -630,3 +630,12 @@ def test_byline_names():
     assert byline_names("Alexandra Alter and Ronda Kaysen") == ["Alexandra Alter", "Ronda Kaysen"]
     assert byline_names("Paul Tassi, Senior Contributor") == ["Paul Tassi"]
     assert byline_names("Staff Reporter") == [] and byline_names("Madonna") == []
+
+
+
+def test_section_beat():
+    from app.prharvest import section_beat
+    assert section_beat("https://www.nytimes.com/2026/12/10/style/granta.html") == "fashion and style"
+    assert section_beat("https://www.dailymail.com/sciencetech/article-16360841/x.html") == "science and tech"
+    assert section_beat("https://www.vogue.com/article/wedding-djs") == ""
+    assert section_beat("https://www.billboard.com/music/pop/x") == "music"
