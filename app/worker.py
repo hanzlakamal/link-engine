@@ -782,16 +782,14 @@ def pr_tick(s) -> int:
     n = 0
     for p in s.scalars(select(Project)):
         ps = pr.settings(p)
-        if "pr" not in platform_cfg(p)["modules"] or not ps.get("news_watch") or not ps.get("topics"):
+        if not ps.get("news_watch") or not ps.get("topics"):  # radar switched on in PR CRM > News radar
             continue
         last = s.scalar(select(Job.created_at).where(Job.project_id == p.id, Job.type == "pr_news_watch").order_by(Job.id.desc()).limit(1))
         if last is not None and utcnow() - (last if last.tzinfo else last.replace(tzinfo=__import__("datetime").timezone.utc)) < timedelta(minutes=30):
             continue
         enqueue(s, "pr_news_watch", p.id)  # radar: free RSS every 30 min
         n += 1
-    for p in s.scalars(select(Project)):  # coverage watch: once a day for every PR project
-        if "pr" not in platform_cfg(p)["modules"]:
-            continue
+    for p in s.scalars(select(Project)):  # coverage watch: once a day for every website (free news search)
         last = s.scalar(select(Job.created_at).where(Job.project_id == p.id, Job.type == "pr_coverage_watch").order_by(Job.id.desc()).limit(1))
         if last is None or utcnow() - (last if last.tzinfo else last.replace(tzinfo=__import__("datetime").timezone.utc)) >= timedelta(hours=24):
             enqueue(s, "pr_coverage_watch", p.id)

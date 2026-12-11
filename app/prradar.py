@@ -155,26 +155,26 @@ def matches(item: dict, topic: str) -> bool:
     return bool(words) and all(re.search(rf"\b{re.escape(w)}", text) for w in words)
 
 
-def fetch_news(c: httpx.Client, topic: str, country: str = "US") -> list[dict]:
+def fetch_news(c: httpx.Client, topic: str, country: str = "US", days: int = 2) -> list[dict]:
     items = []
     try:
-        r = c.get("https://www.bing.com/news/search", params={"q": topic, "format": "rss", "qft": "interval=\"7\""})
+        r = c.get("https://www.bing.com/news/search", params={"q": topic, "format": "rss", "qft": 'interval="%s"' % ("7" if days <= 1 else "8" if days <= 7 else "9")})
         if r.status_code == 200:
             items += [{**i, "channel": "Bing News"} for i in parse_rss(r.text, "bing")]
     except httpx.HTTPError:
         pass
     try:
-        r = c.get("https://news.google.com/rss/search", params={"q": f"{topic} when:2d", "hl": "en-US", "gl": country, "ceid": f"{country}:en"})
+        r = c.get("https://news.google.com/rss/search", params={"q": f"{topic} when:{days}d", "hl": "en-US", "gl": country, "ceid": f"{country}:en"})
         if r.status_code == 200:
             items += [{**i, "channel": "Google News"} for i in parse_rss(r.text, "google")]
     except httpx.HTTPError:
         pass
-    return dedupe(items, topic)
+    return dedupe(items, topic, max(MAX_AGE_H, days * 24))
 
 
-def dedupe(items: list[dict], topic: str) -> list[dict]:
+def dedupe(items: list[dict], topic: str, max_age_h: int = MAX_AGE_H) -> list[dict]:
     now = datetime.now(timezone.utc)
-    fresh = [i for i in items if i["published"] and now - i["published"] <= timedelta(hours=MAX_AGE_H) and i["title"] and i["url"]]
+    fresh = [i for i in items if i["published"] and now - i["published"] <= timedelta(hours=max_age_h) and i["title"] and i["url"]]
     seen, out = set(), []
     for i in sorted(fresh, key=lambda x: x["published"], reverse=True):
         k = re.sub(r"\W+", " ", i["title"].lower())[:80]

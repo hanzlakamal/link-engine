@@ -31,11 +31,11 @@ def brand_terms(p: Project) -> list[str]:
     return [t for t in dict.fromkeys([p.name, p.domain.removeprefix("www."), *extra]) if t and len(t) > 3]
 
 
-def search_mentions(c: httpx.Client, p: Project) -> list[dict]:
+def search_mentions(c: httpx.Client, p: Project, days: int = 30) -> list[dict]:
     from app import prradar
     found = []
     for t in brand_terms(p)[:4]:
-        found += prradar.fetch_news(c, f'"{t}"')
+        found += prradar.fetch_news(c, f'"{t}"', days=days)
     seen, out = set(), []
     for a in found:
         if a["url"] in seen or p.domain.removeprefix("www.") in a["source"]:
@@ -62,9 +62,10 @@ def check_article(c: httpx.Client, p: Project, url: str) -> dict | None:
         return None
     html, real = r.text, str(r.url)
     text = re.sub(r"<[^>]+>", " ", html).lower()
-    if not any(t.lower() in text for t in brand_terms(p)):
-        return None  # headline matched elsewhere: not really about us
     a = analyse(real, p.domain, [])
+    dom = p.domain.lower().removeprefix("www.")
+    if not a.get("live") and dom not in text:
+        return None  # brand names are often generic ("Hollywood DJ"): only a link or our web address proves it is us
     au = pr.extract_author(html, real)
     return {"url": real, "linked": bool(a.get("live")), "dofollow": a.get("dofollow"), "anchor": a.get("anchor") or "",
             "author": au.get("name") or "", "author_url": au.get("url") or "", "outlet": au.get("outlet") or "", "emails": au.get("emails") or []}
