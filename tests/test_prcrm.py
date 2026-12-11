@@ -302,3 +302,52 @@ def test_factory_screens(monkeypatch):
         with SessionLocal() as s:
             assert s.query(PRCampaign).one().story_id == sid
             assert {j.type for j in s.query(Job)} >= {"pr_factory_angles", "pr_find_journalists", "pr_score"}
+
+
+def test_search_study_dataset_and_cost_guard(monkeypatch):
+    from app import prfactory, prsearch
+    nat = {"first dance songs": {"search_volume": 49500, "monthly_searches": [{"year": 2026, "month": m, "search_volume": 30000 + m * 3000} for m in range(1, 13)]},
+           "wedding entrance songs": {"search_volume": 14800, "monthly_searches": []}}
+    by_state = {"Texas": {"first dance songs": 4000, "wedding entrance songs": 1000}, "Ohio": {"first dance songs": 300, "wedding entrance songs": 700}}
+    d = prsearch.build_dataset(["first dance songs", "wedding entrance songs"], nat, by_state)
+    assert "Texas: 'first dance songs' 80.0% share" in d["text"] and "Ohio: 'wedding entrance songs' 70.0%" in d["text"]
+    assert "peak month December (66000) is 2.0x the lowest month January (33000)" in d["text"]
+    allowed = prfactory.allowed_numbers(d)
+    assert prfactory.fact_ok("In Texas, first dance songs take 80% of searches", allowed)
+    assert not prfactory.fact_ok("Searches jumped 340% in Ohio", allowed)
+
+    class FakeClient:
+        def get(self, path):
+            class R:
+                def json(_s):
+                    if "user_data" in path:
+                        return {"tasks": [{"result": [{"money": {"balance": 0.07}}]}]}
+                    return {"tasks": [{"result": [{"location_code": 1, "location_name": "Texas,United States", "location_type": "State"}]}]}
+            return R()
+    import pytest
+    with pytest.raises(RuntimeError, match="balance"):
+        prsearch.study(["a", "b"], FakeClient())
+
+
+def test_search_study_route_low_balance(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app import prsearch
+    from app.main import app
+    from app.models import Job
+    monkeypatch.setattr(prsearch, "balance", lambda c=None: 0.07)
+    with TestClient(app) as c:
+        c.post("/login", data={"email": "admin@test.com", "password": "pw"})
+        with SessionLocal() as s:
+            p = Project(name="Hollywood DJ", domain="hollywooddj.com")
+            s.add(p)
+            s.commit()
+            pid = p.id
+        r = c.post("/crm/stories/search", data={"project_id": pid, "keywords": "first dance songs\nwedding dj"}, follow_redirects=False)
+        assert "balance" in r.headers["location"]
+        with SessionLocal() as s:
+            assert s.query(Job).filter_by(type="pr_search_study").count() == 0
+        monkeypatch.setattr(prsearch, "balance", lambda c=None: 10.0)
+        c.post("/crm/stories/search", data={"project_id": pid, "keywords": "first dance songs\nwedding dj"})
+        with SessionLocal() as s:
+            assert s.query(Job).filter_by(type="pr_search_study").one().payload["keywords"] == ["first dance songs", "wedding dj"]

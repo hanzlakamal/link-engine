@@ -839,3 +839,14 @@ def _pr_factory_build(s, project, payload):
     prfactory.build_story(s, st)
     pipeline.event(s, project.id, f"Press release and data page ready: {st.title[:60]}", "action")
     return {"ok": True}
+
+
+@job("pr_search_study")
+def _pr_search_study(s, project, payload):
+    from app import prfactory, prsearch
+    d = prsearch.study(payload["keywords"])
+    made = prfactory.suggest_angles(s, project, "search", int(payload.get("n") or 6), d=d)
+    for st in made:
+        st.data = {**(st.data or {}), "source": "search: " + ", ".join(payload["keywords"][:5])}
+    pipeline.event(s, project.id, f"Search-demand study: {len(made)} story angles (PR CRM > Data stories).", "action")
+    return {"angles": len(made)}

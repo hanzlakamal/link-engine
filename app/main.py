@@ -1861,3 +1861,4 @@ prcrm_routes.register(app, templates=templates, get_db=get_db, me=me, paginate=p
 prcrm_routes.register_campaigns(app, templates=templates, get_db=get_db, me=me, enqueue=enqueue)
 prcrm_routes.register_inbox(app, templates=templates, get_db=get_db, me=me, enqueue=enqueue)
 prcrm_routes.register_stories(app, templates=templates, get_db=get_db, me=me, enqueue=enqueue)
+prcrm_routes.register_search_study(app, get_db=get_db, enqueue=enqueue)

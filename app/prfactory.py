@@ -29,6 +29,8 @@ def dataset(app: str) -> dict:
 
 def as_text(d: dict) -> str:
     """Compact fact table the AI may quote from (and nothing else)."""
+    if d.get("text"):  # pre-rendered (search-demand studies)
+        return d["text"]
     def st(x):
         return (f"{x['pct_true']}% yes" if "pct_true" in x else f"median {x['median']}, mean {x['mean']}, {x['pct_nonzero']}% above zero") + f" (n={x['n']})"
     out = [f"Dataset: {d['stores']} Shopify stores audited by the '{d['app']}' check, {d['period']['from']} to {d['period']['to']}.", d["sample_note"]]
@@ -74,9 +76,9 @@ def fact_ok(fact: str, allowed: set[str]) -> bool:
 ANGLE_FIELDS = {"angles": {"headline": "str", "angle": "str", "facts": "list", "beats": "list", "why_now": "str"}}
 
 
-def suggest_angles(s: Session, project: Project, app: str, n: int = 6) -> list[PRStory]:
+def suggest_angles(s: Session, project: Project, app: str, n: int = 6, d: dict | None = None) -> list[PRStory]:
     from app import ai
-    d = dataset(app)
+    d = d or dataset(app)
     table = as_text(d)
     out = ai.complete_json(
         f"Brand pitching this: {project.name} ({project.domain}), niche: {project.niche or ''}.\n\nDATA (quote only these numbers):\n{table}\n\n"
@@ -95,8 +97,9 @@ def suggest_angles(s: Session, project: Project, app: str, n: int = 6) -> list[P
             continue  # not enough verifiable facts: drop the angle rather than risk a wrong number in the press
         st = PRStory(project_id=project.id, kind="data", status="idea", title=(a.get("headline") or "")[:300], angle=a.get("angle", ""),
                      facts="\n".join(f"- {f}" for f in facts) + f"\nSample: {d['stores']} Shopify stores audited {d['period']['from']} to "
-                     f"{d['period']['to']}. {d['sample_note']}",
-                     data={"app": app, "beats": [b.lower() for b in a.get("beats", [])][:6], "why_now": a.get("why_now", ""),
+                     f"{d['period']['to']}. {d['sample_note']}" if d.get("app") != "search" else "\n".join(f"- {f}" for f in facts)
+                     + f"\nSource: Google search volume via DataForSEO, {d['stores']} US states. {d['sample_note']}",
+                     data={"app": app, "table": as_text(d)[:20000], "beats": [b.lower() for b in a.get("beats", [])][:6], "why_now": a.get("why_now", ""),
                            "dropped_facts": len(a.get("facts", [])) - len(facts)})
         s.add(st)
         made.append(st)

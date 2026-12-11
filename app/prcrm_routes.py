@@ -558,3 +558,24 @@ def register_stories(app, *, templates, get_db, me, enqueue):
             raise HTTPException(400)
         db.commit()
         return RedirectResponse(f"{back}?msg={msg}", status_code=303)
+
+
+def register_search_study(app, *, get_db, enqueue):
+    @app.post("/crm/stories/search")
+    async def search_study(request: Request, db: Session = Depends(get_db)):
+        from app import prsearch
+        fm = await request.form()
+        pid = int(fm.get("project_id") or 0)
+        kws = [k.strip() for k in str(fm.get("keywords") or "").replace(",", "\n").splitlines() if k.strip()][:20]
+        if not db.get(Project, pid) or len(kws) < 2:
+            return RedirectResponse("/crm/stories?msg=Pick a project and give at least 2 searches", status_code=303)
+        try:
+            have = prsearch.balance()
+        except Exception as e:  # noqa: BLE001
+            return RedirectResponse(f"/crm/stories?msg=DataForSEO not reachable: {str(e)[:100]}", status_code=303)
+        need = prsearch.estimate()
+        if have < need:
+            return RedirectResponse(f"/crm/stories?msg=DataForSEO balance is ${have:.2f}; this study costs about ${need:.2f}. Top up DataForSEO, then run it.", status_code=303)
+        enqueue(db, "pr_search_study", pid, keywords=kws, n=int(fm.get("n") or 6))
+        db.commit()
+        return RedirectResponse(f"/crm/stories?msg=Search study running (about ${need:.2f} of DataForSEO credit). Angles appear here in a few minutes.", status_code=303)
