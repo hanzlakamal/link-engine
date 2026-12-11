@@ -39,6 +39,14 @@ load_plugins()
 async def lifespan(_app):
     authz.check_production_secrets()
     init_db()
+    try:  # copy journalists found before the PR CRM existed (idempotent, merges duplicates)
+        from app import prcrm
+        from app.db import SessionLocal
+        with SessionLocal() as s:
+            prcrm.backfill(s)
+            s.commit()
+    except Exception as e:  # never block startup
+        print("pr crm backfill skipped:", e)
     yield
 
 
@@ -1846,3 +1854,5 @@ async def content_knowledge_save(pid: int, request: Request, db: Session = Depen
 from app import pr_routes  # noqa: E402
 
 pr_routes.register(app, templates=templates, get_db=get_db, _project=_project, me=me, enqueue=enqueue, platform_modules=platform_modules)
+from app import prcrm_routes  # noqa: E402
+prcrm_routes.register(app, templates=templates, get_db=get_db, me=me, paginate=paginate)

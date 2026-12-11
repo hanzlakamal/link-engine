@@ -405,3 +405,95 @@ class PRStory(Base):
     asset_url: Mapped[str] = mapped_column(Text, default="")
     status: Mapped[str] = mapped_column(String(20), default="active", index=True)  # active | archived
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+# ---------------- PR CRM (shared media database + per-project relationships) ----------------
+class PROutlet(TimestampMixin, Base):
+    __tablename__ = "pr_outlets"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    domain: Mapped[str] = mapped_column(String(255), unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(200), default="")
+    kind: Mapped[str] = mapped_column(String(30), default="")  # news | magazine | blog | trade | podcast | tv
+    country: Mapped[str] = mapped_column(String(8), default="", index=True)
+    dr: Mapped[float | None] = mapped_column(Float, nullable=True, index=True)
+    traffic: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    beats: Mapped[list] = mapped_column(JSON, default=list)
+    data: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class PRJournalist(TimestampMixin, Base):
+    """One person across all projects. emails = [{email, status, source}], first valid one is primary."""
+
+    __tablename__ = "pr_journalists"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(200), default="", index=True)
+    email: Mapped[str] = mapped_column(String(255), default="", index=True)  # primary
+    email_status: Mapped[str] = mapped_column(String(20), default="unknown")  # valid | risky | invalid | unknown
+    emails: Mapped[list] = mapped_column(JSON, default=list)
+    outlet_id: Mapped[int | None] = mapped_column(ForeignKey("pr_outlets.id", ondelete="SET NULL"), nullable=True, index=True)
+    role: Mapped[str] = mapped_column(String(120), default="")
+    beats: Mapped[list] = mapped_column(JSON, default=list)
+    tags: Mapped[list] = mapped_column(JSON, default=list)
+    country: Mapped[str] = mapped_column(String(8), default="", index=True)
+    twitter: Mapped[str] = mapped_column(String(200), default="")
+    linkedin: Mapped[str] = mapped_column(String(300), default="")
+    website: Mapped[str] = mapped_column(String(300), default="")
+    articles: Mapped[list] = mapped_column(JSON, default=list)  # [{title, url, date}] newest first
+    do_not_contact: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    last_contacted: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    source: Mapped[str] = mapped_column(String(40), default="")
+    data: Mapped[dict] = mapped_column(JSON, default=dict)
+    outlet = relationship("PROutlet", lazy="joined")
+
+
+PR_STAGES = ["to_pitch", "pitched", "opened", "replied", "interested", "covered", "declined"]
+
+
+class PRRelation(TimestampMixin, Base):
+    """A journalist inside one project: pipeline stage, fit score, owner, notes."""
+
+    __tablename__ = "pr_relations"
+    __table_args__ = (UniqueConstraint("project_id", "journalist_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    journalist_id: Mapped[int] = mapped_column(ForeignKey("pr_journalists.id", ondelete="CASCADE"), index=True)
+    stage: Mapped[str] = mapped_column(String(20), default="to_pitch", index=True)
+    score: Mapped[float | None] = mapped_column(Float, nullable=True)  # AI fit 0-100
+    score_reason: Mapped[str] = mapped_column(Text, default="")
+    owner_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    last_activity: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    data: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class PRActivity(Base):
+    """Timeline: email_out | reply | note | coverage | stage | import."""
+
+    __tablename__ = "pr_activity"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    journalist_id: Mapped[int] = mapped_column(ForeignKey("pr_journalists.id", ondelete="CASCADE"), index=True)
+    project_id: Mapped[int | None] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=True, index=True)
+    kind: Mapped[str] = mapped_column(String(20), index=True)
+    summary: Mapped[str] = mapped_column(Text, default="")
+    url: Mapped[str] = mapped_column(Text, default="")
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    data: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
+class PRList(TimestampMixin, Base):
+    """static = hand-picked members; smart = saved filter, members computed live."""
+
+    __tablename__ = "pr_lists"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int | None] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=True, index=True)
+    name: Mapped[str] = mapped_column(String(200))
+    kind: Mapped[str] = mapped_column(String(10), default="static")
+    filters: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class PRListMember(Base):
+    __tablename__ = "pr_list_members"
+    __table_args__ = (UniqueConstraint("list_id", "journalist_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    list_id: Mapped[int] = mapped_column(ForeignKey("pr_lists.id", ondelete="CASCADE"), index=True)
+    journalist_id: Mapped[int] = mapped_column(ForeignKey("pr_journalists.id", ondelete="CASCADE"), index=True)

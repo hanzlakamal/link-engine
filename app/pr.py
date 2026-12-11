@@ -166,6 +166,9 @@ def add_journalist(s: Session, project: Project, article: dict, author: dict, em
         if email and not c.email:
             c.email, d["email_status"] = email, status
         c.data = d
+    s.flush()
+    from app import prcrm  # keep the shared media database in step
+    prcrm.sync_contact(s, c)
     return c
 
 

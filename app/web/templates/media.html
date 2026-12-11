@@ -1,0 +1,122 @@
+{% extends "base.html" %}{% block title %}Media database{% endblock %}{% block body %}
+<style>.mt td,.mt th{padding:7px 8px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}.mt{width:100%;border-collapse:collapse;font-size:14px}
+.side{display:grid;grid-template-columns:220px minmax(0,1fr);gap:16px}.lst a{display:flex;justify-content:space-between;padding:5px 8px;border-radius:6px}.lst a.on{background:var(--chip)}
+.fl input,.fl select{padding:6px 8px;max-width:150px}.bb{position:sticky;bottom:0;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px;display:none;gap:8px;align-items:center;flex-wrap:wrap}
+.tl{border-left:2px solid var(--line);padding-left:12px}.tl div{margin-bottom:10px}.k{font-size:11px;text-transform:uppercase;color:var(--muted)}</style>
+<div class="row" style="margin-bottom:12px"><h2 style="margin:0">Media database</h2>
+<a class="btn {{ 'on' if view=='people' }}" href="/media">Journalists</a><a class="btn {{ 'on' if view=='outlets' }}" href="/media/outlets">Outlets</a>
+<a class="btn {{ 'on' if view=='import' }}" href="/media/import">Import CSV</a><span style="flex:1"></span>
+{% if request.query_params.get('msg') %}<span class="chip win">{{ request.query_params.get('msg') }}</span>{% endif %}</div>
+
+{% if view == 'people' %}
+<div class="side"><div class="card lst"><b>Lists</b>
+<a href="/media" class="{{ 'on' if not f.list_id }}"><span>Everyone</span><small>{{ total_all }}</small></a>
+{% for l in lists %}<a href="/media?list_id={{ l.id }}{% if pid %}&project={{ pid }}{% endif %}" class="{{ 'on' if f.list_id == l.id|string }}"><span>{{ '⚡ ' if l.kind=='smart' }}{{ l.name }}</span><small>{{ counts[l.id] }}</small></a>{% endfor %}
+<details style="margin-top:10px"><summary class="muted">Save current filter</summary><form method="post" action="/media/lists" class="stack">
+<input type="hidden" name="filters" value="{{ qs }}"><input name="name" placeholder="List name" required>
+<label><input type="radio" name="kind" value="smart" checked> Smart (updates itself)</label><label><input type="radio" name="kind" value="static"> Empty static list</label>
+<button>Save list</button></form></details>
+{% if f.list_id %}<form method="post" action="/media/lists" style="margin-top:8px"><button name="delete" value="{{ f.list_id }}" class="muted" onclick="return confirm('Delete this list? People stay in the database.')">Delete this list</button></form>{% endif %}
+<p class="muted" style="font-size:12px">{{ n_outlets }} outlets</p></div>
+<div>
+<form class="row fl" method="get" style="margin-bottom:10px;flex-wrap:wrap">
+{% if f.list_id %}<input type="hidden" name="list_id" value="{{ f.list_id }}">{% endif %}
+<input name="q" value="{{ f.q }}" placeholder="Name, email, outlet, role" style="max-width:220px">
+<input name="beat" value="{{ f.beat }}" placeholder="Beat"><input name="country" value="{{ f.country }}" placeholder="Country (US,GB)">
+<input name="dr_min" value="{{ f.dr_min }}" placeholder="DR min" style="width:80px"><input name="dr_max" value="{{ f.dr_max }}" placeholder="DR max" style="width:80px">
+<input name="tag" value="{{ f.tag }}" placeholder="Tag">
+<select name="email"><option value="">Any email</option>{% for v,l in [('any','Has email'),('valid','Verified'),('unknown','Unchecked'),('none','No email')] %}<option value="{{ v }}" {{ 'selected' if f.email==v }}>{{ l }}</option>{% endfor %}</select>
+<select name="project"><option value="">All projects</option>{% for p in projects %}<option value="{{ p.id }}" {{ 'selected' if pid==p.id }}>{{ p.name }}</option>{% endfor %}</select>
+{% if pid %}<select name="stage"><option value="">Any stage</option>{% for s in stages %}<option value="{{ s }}" {{ 'selected' if f.stage==s }}>{{ s|replace('_',' ') }}</option>{% endfor %}</select>{% endif %}
+<select name="dnc"><option value="">Contactable</option><option value="only" {{ 'selected' if f.dnc=='only' }}>Do not contact</option><option value="all" {{ 'selected' if f.dnc=='all' }}>Everyone</option></select>
+<select name="sort">{% for v,l in [('recent','Newest'),('dr','Outlet DR'),('name','Name'),('contacted','Last contacted')] %}<option value="{{ v }}" {{ 'selected' if f.sort==v }}>{{ l }}</option>{% endfor %}</select>
+<button class="primary">Filter</button><a class="btn" href="/media">Clear</a><a class="btn" href="/media/export.csv?{{ qs }}">Export CSV</a></form>
+<form method="post" action="/media/bulk" id="bf"><input type="hidden" name="filters" value="{{ qs }}"><input type="hidden" name="back" value="/media?{{ qs }}"><input type="hidden" name="all" id="ball" value="">
+<div class="card" style="padding:0;overflow:auto"><table class="mt"><thead><tr><th><input type="checkbox" id="ca"></th><th>Journalist</th><th>Outlet</th><th>DR</th><th>Email</th><th>Beats</th>{% if pid %}<th>Stage</th><th>Fit</th>{% endif %}<th>Last contacted</th></tr></thead><tbody>
+{% for j in rows %}{% set o = j.outlet %}<tr><td><input type="checkbox" name="id" value="{{ j.id }}" class="ck"></td>
+<td><a href="/media/j/{{ j.id }}"><b>{{ j.name or '—' }}</b></a>{% if j.role %}<div class="muted" style="font-size:12px">{{ j.role }}</div>{% endif %}{% for t in j.tags %}<span class="chip">{{ t }}</span> {% endfor %}{% if j.do_not_contact %}<span class="chip warn">do not contact</span>{% endif %}</td>
+<td>{{ o.name if o else '' }}{% if o %}<div class="muted" style="font-size:12px">{{ o.domain }}</div>{% endif %}</td><td>{{ o.dr|int if o and o.dr is not none else '' }}</td>
+<td>{{ j.email }}{% if j.email %} <span class="chip {{ 'win' if j.email_status=='valid' else 'warn' if j.email_status in ('invalid','risky') }}">{{ j.email_status }}</span>{% endif %}{% if (j.emails or [])|length > 1 %} <small class="muted">+{{ j.emails|length - 1 }}</small>{% endif %}</td>
+<td style="font-size:12px">{{ (j.beats or [])[:4]|join(', ') }}</td>
+{% if pid %}{% set r = rel.get(j.id) %}<td>{% if r %}<span class="chip">{{ r.stage|replace('_',' ') }}</span>{% else %}<small class="muted">not in project</small>{% endif %}</td><td>{{ r.score|int if r and r.score is not none else '' }}</td>{% endif %}
+<td style="font-size:12px">{{ j.last_contacted.strftime('%d %b %Y') if j.last_contacted else '' }}</td></tr>
+{% else %}<tr><td colspan="9" class="muted" style="padding:20px">No journalists match. <a href="/media/import">Import a CSV</a> or run “Find writers” in a project's PR tab.</td></tr>{% endfor %}
+</tbody></table></div>
+<div class="bb" id="bb"><b id="bn"></b><a href="#" id="selall" class="muted">Select all {{ pg.total }} matching</a>
+<select name="action" id="bact" required><option value="">Action…</option><option value="add_to_list">Add to list</option><option value="new_list">Add to new list</option>
+{% if f.list_id %}<option value="remove_from_list">Remove from this list</option>{% endif %}<option value="tag">Add tag</option><option value="untag">Remove tag</option>
+<option value="add_to_project">Add to project</option>{% if pid %}<option value="stage">Set stage</option><option value="remove_from_project">Remove from project</option>{% endif %}
+<option value="dnc">Do not contact</option><option value="undnc">Allow contact again</option><option value="delete">Delete (never emailed only)</option></select>
+<select name="value" id="v_list" hidden>{% for l in lists if l.kind=='static' %}<option value="{{ l.id }}">{{ l.name }}</option>{% endfor %}{% if f.list_id %}<option value="{{ f.list_id }}" selected hidden>this list</option>{% endif %}</select>
+<select name="value" id="v_stage" hidden>{% for s in stages %}<option value="{{ s }}">{{ s|replace('_',' ') }}</option>{% endfor %}</select>
+<select name="project_id" id="v_proj" hidden>{% for p in projects %}<option value="{{ p.id }}" {{ 'selected' if pid==p.id }}>{{ p.name }}</option>{% endfor %}</select>
+<input name="value" id="v_text" placeholder="Tag / list name" hidden><button class="primary">Apply</button></div></form>
+{% from "_pager.html" import pager %}{{ pager(pg, extra) }}</div></div>
+<script>
+const cks=[...document.querySelectorAll('.ck')],bb=document.getElementById('bb'),ball=document.getElementById('ball');
+function upd(){const n=cks.filter(c=>c.checked).length;bb.style.display=n||ball.value?'flex':'none';document.getElementById('bn').textContent=ball.value?'All {{ pg.total }} selected':n+' selected';}
+cks.forEach(c=>c.onchange=()=>{ball.value='';upd()});document.getElementById('ca').onchange=e=>{cks.forEach(c=>c.checked=e.target.checked);ball.value='';upd()};
+document.getElementById('selall').onclick=e=>{e.preventDefault();cks.forEach(c=>c.checked=true);ball.value='1';upd()};
+const act=document.getElementById('bact'),show={add_to_list:'v_list',remove_from_list:'v_list',stage:'v_stage',add_to_project:'v_proj',tag:'v_text',untag:'v_text',new_list:'v_text'};
+act.onchange=()=>{['v_list','v_stage','v_proj','v_text'].forEach(id=>{const el=document.getElementById(id);el.hidden=show[act.value]!==id;el.disabled=el.hidden&&id!=='v_proj'});
+ if(act.value==='remove_from_list')document.getElementById('v_list').value='{{ f.list_id }}';};act.onchange();
+document.getElementById('bf').onsubmit=()=>act.value!=='delete'||confirm('Delete the selected people? Anyone already emailed is kept.');
+</script>
+
+{% elif view == 'outlets' %}
+<form class="row fl" method="get" style="margin-bottom:10px"><input name="q" value="{{ f.q }}" placeholder="Outlet or domain"><button>Search</button></form>
+<div class="card" style="padding:0;overflow:auto"><table class="mt"><thead><tr><th>Outlet</th><th>Journalists</th><th>DR</th><th>Type</th><th>Country</th><th>Beats</th><th></th></tr></thead><tbody>
+{% for o in rows %}<tr><form method="post" action="/media/outlets/{{ o.id }}"><input type="hidden" name="back" value="/media/outlets?page={{ pg.page }}{{ extra }}">
+<td><input name="name" value="{{ o.name }}" style="width:170px"><div class="muted" style="font-size:12px"><a href="https://{{ o.domain }}" target="_blank" rel="noopener">{{ o.domain }}</a></div></td>
+<td><a href="/media?q={{ o.domain }}">{{ people.get(o.id, 0) }}</a></td><td><input name="dr" value="{{ o.dr|int if o.dr is not none else '' }}" style="width:55px"></td>
+<td><select name="kind">{% for k in ['','news','magazine','blog','trade','podcast','tv','newsletter'] %}<option {{ 'selected' if o.kind==k }}>{{ k }}</option>{% endfor %}</select></td>
+<td><input name="country" value="{{ o.country }}" style="width:50px"></td><td><input name="beats" value="{{ (o.beats or [])|join(', ') }}" style="width:180px"></td><td><button>Save</button></td></form></tr>
+{% else %}<tr><td colspan="7" class="muted" style="padding:20px">No outlets yet. They are created from journalists' email domains and imports.</td></tr>{% endfor %}
+</tbody></table></div>{% from "_pager.html" import pager %}{{ pager(pg, extra) }}
+
+{% elif view == 'person' %}{% set o = j.outlet %}
+<div class="grid" style="grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start">
+<div class="stack">
+<div class="card"><h3 style="margin-top:0">{{ j.name }} {% if j.do_not_contact %}<span class="chip warn">do not contact</span>{% endif %}</h3>
+<div class="muted">{{ j.role }}{% if o %} · <a href="https://{{ o.domain }}" target="_blank" rel="noopener">{{ o.name }}</a>{% if o.dr is not none %} · DR {{ o.dr|int }}{% endif %}{% endif %}</div>
+<div style="margin:8px 0">{% for b in j.beats %}<span class="chip">{{ b }}</span> {% endfor %}</div>
+<div class="row" style="flex-wrap:wrap;gap:6px">{% if j.twitter %}<a class="btn" href="https://x.com/{{ j.twitter|replace('@','') }}" target="_blank" rel="noopener">X</a>{% endif %}{% if j.linkedin %}<a class="btn" href="{{ j.linkedin }}" target="_blank" rel="noopener">LinkedIn</a>{% endif %}{% if j.website %}<a class="btn" href="{{ j.website }}" target="_blank" rel="noopener">Website</a>{% endif %}
+<form method="post" class="inline"><input type="hidden" name="act" value="{{ 'undnc' if j.do_not_contact else 'dnc' }}"><button>{{ 'Allow contact again' if j.do_not_contact else 'Do not contact' }}</button></form></div></div>
+<div class="card"><h3 style="margin-top:0">Emails</h3>{% for e in j.emails %}<div class="row"><span>{{ e.email }}</span><span class="chip {{ 'win' if e.status=='valid' }}">{{ e.status }}</span><small class="muted">{{ e.source }}</small>
+{% if e.email == j.email %}<span class="chip win">main</span>{% else %}<form method="post" class="inline"><input type="hidden" name="act" value="primary"><input type="hidden" name="email" value="{{ e.email }}"><button>Make main</button></form>{% endif %}</div>{% else %}<p class="muted">No email yet.</p>{% endfor %}
+<form method="post" class="row"><input type="hidden" name="act" value="email"><input name="email" placeholder="add email" type="email" required><button>Add</button></form></div>
+<div class="card"><h3 style="margin-top:0">Projects</h3>{% for r,p in rels %}<form method="post" class="row"><input type="hidden" name="act" value="stage"><input type="hidden" name="project_id" value="{{ p.id }}">
+<b style="min-width:140px">{{ p.name }}</b><select name="stage" onchange="this.form.submit()">{% for s in stages %}<option value="{{ s }}" {{ 'selected' if r.stage==s }}>{{ s|replace('_',' ') }}</option>{% endfor %}</select>{% if r.score is not none %}<span class="chip" title="{{ r.score_reason }}">fit {{ r.score|int }}</span>{% endif %}</form>{% else %}<p class="muted">Not in any project yet.</p>{% endfor %}
+<form method="post" class="row"><input type="hidden" name="act" value="add_project"><select name="project_id">{% for p in projects %}<option value="{{ p.id }}">{{ p.name }}</option>{% endfor %}</select><button>Add to project</button></form>
+{% if lists %}<form method="post" class="row"><input type="hidden" name="act" value="list"><select name="list_id">{% for l in lists %}<option value="{{ l.id }}">{{ l.name }}</option>{% endfor %}</select><button>Add to list</button></form>{% endif %}</div>
+<div class="card"><details><summary><b>Edit details</b></summary><form method="post" class="stack"><input type="hidden" name="act" value="edit">
+{% for k,l in [('name','Name'),('role','Role'),('country','Country'),('twitter','X handle'),('linkedin','LinkedIn URL'),('website','Website')] %}<label>{{ l }}<input name="{{ k }}" value="{{ j[k] }}"></label>{% endfor %}
+<label>Beats (comma)<input name="beats" value="{{ (j.beats or [])|join(', ') }}"></label><label>Tags (comma)<input name="tags" value="{{ (j.tags or [])|join(', ') }}"></label>
+<label>Outlet name<input name="outlet" value="{{ o.name if o else '' }}"></label><label>Outlet domain<input name="outlet_domain" value="{{ o.domain if o else '' }}"></label><button class="primary">Save</button></form></details></div>
+</div>
+<div class="stack">
+<div class="card"><h3 style="margin-top:0">Recent articles</h3>{% for a in j.articles %}<div><a href="{{ a.url }}" target="_blank" rel="noopener">{{ a.title or a.url }}</a> <small class="muted">{{ a.date }}</small></div>{% else %}<p class="muted">None saved yet.</p>{% endfor %}</div>
+<div class="card"><h3 style="margin-top:0">Timeline</h3>
+<form method="post" class="stack" style="margin-bottom:12px"><textarea name="text" rows="2" placeholder="Add a note, or describe coverage" required></textarea>
+<div class="row"><select name="project_id"><option value="">No project</option>{% for p in projects %}<option value="{{ p.id }}">{{ p.name }}</option>{% endfor %}</select>
+<input name="url" placeholder="Coverage URL (optional)"><button name="act" value="note">Add note</button><button name="act" value="coverage">Log coverage</button></div></form>
+<div class="tl">{% for a in acts %}<div><span class="k">{{ a.kind|replace('_',' ') }}{% if a.project_id %} · {{ names.get(a.project_id) }}{% endif %}</span> <small class="muted">{{ a.created_at.strftime('%d %b %Y %H:%M') }}</small>
+<div>{{ a.summary }}{% if a.url %} <a href="{{ a.url }}" target="_blank" rel="noopener">link</a>{% endif %}</div></div>{% else %}<p class="muted">Nothing yet.</p>{% endfor %}</div></div>
+</div></div>
+
+{% elif view == 'import' %}
+<div class="card" style="max-width:900px">
+{% if res %}<div class="banner win">Imported: {{ res.added }} new, {{ res.merged }} merged into existing people, {{ res.skipped }} skipped (no name or email).</div><p><a class="btn primary" href="/media?sort=recent">See journalists</a></p>
+{% elif heads %}<form method="post" enctype="multipart/form-data" class="stack"><input type="hidden" name="step" value="run"><textarea name="text" hidden>{{ text }}</textarea>
+<h3 style="margin:0">Check the columns</h3><p class="muted">We guessed each column. Fix any that are wrong; “skip” ignores a column. Duplicates (same email, or same name at the same outlet) are merged, not added twice.</p>
+<table class="mt"><tr><th>Your column</th><th>Example</th><th>Saves as</th></tr>{% for h in heads %}<tr><td>{{ h }}</td><td class="muted">{{ sample[0][loop.index0] if sample and sample[0]|length > loop.index0 }}</td>
+<td><select name="map_{{ loop.index0 }}"><option value="">skip</option>{% for fl in fields %}<option value="{{ fl }}" {{ 'selected' if guess.get(h)==fl }}>{{ fl|replace('_',' ') }}</option>{% endfor %}</select></td></tr>{% endfor %}</table>
+<div class="row"><label>Add to project <select name="project_id"><option value="">none</option>{% for p in projects %}<option value="{{ p.id }}">{{ p.name }}</option>{% endfor %}</select></label>
+<label>Add to list <select name="list_id"><option value="">none</option>{% for l in lists %}<option value="{{ l.id }}">{{ l.name }}</option>{% endfor %}</select></label>
+<label>Tags <input name="tags" placeholder="e.g. muckrack-export"></label></div><button class="primary">Import</button></form>
+{% else %}<form method="post" enctype="multipart/form-data" class="stack"><h3 style="margin:0">Import journalists</h3>
+<p class="muted">CSV from Muck Rack, Cision, BuzzStream, Prowly, a spreadsheet… Any columns: name, email, outlet, domain, role, beat, country, X, LinkedIn, tags, notes.</p>
+<input type="file" name="file" accept=".csv,text/csv"><p class="muted">or paste CSV text</p><textarea name="text" rows="8" placeholder="name,email,outlet&#10;Jane Doe,jane@techdaily.com,Tech Daily"></textarea><button class="primary">Next: check columns</button></form>{% endif %}
+</div>
+{% endif %}
+{% endblock %}
