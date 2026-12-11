@@ -353,7 +353,8 @@ def _draft_followups(s, project, payload):
         s.add(ContentItem(project_id=project.id, opportunity_id=it.opportunity_id, contact_id=it.contact_id,
                           channel="outreach_email", content_type="follow-up",
                           title=out.get("title") or ("Re: " + it.title), body=out.get("body", ""),
-                          data={"step": (it.data or {}).get("step", 1) + 1}))
+                          data={"step": (it.data or {}).get("step", 1) + 1,
+                                **{k: v for k, v in (it.data or {}).items() if k in ("pr", "campaign_id", "story_id")}}))
         it.data = {**(it.data or {}), "followed_up": True}
         n += 1
     pipeline.event(s, project.id, f"{n} follow-up drafts ready for approval.", "action" if n else "info")
@@ -510,6 +511,17 @@ def _pr_pitch(s, project, payload):
     if not c or not st or c.project_id != project.id or not c.email:
         return {"skipped": True}
     it = pr.draft_pitch(s, project, c, st)
+    if payload.get("campaign_id"):
+        from app.models import PRCampaign, PRCampaignMember
+        camp = s.get(PRCampaign, payload["campaign_id"])
+        it.data = {**(it.data or {}), "campaign_id": payload["campaign_id"]}
+        s.flush()
+        m = s.scalar(select(PRCampaignMember).where(PRCampaignMember.campaign_id == payload["campaign_id"], PRCampaignMember.contact_id == c.id))
+        if m:
+            m.content_id = it.id
+        if camp and (camp.settings or {}).get("auto_approve"):
+            it.status = "approved"
+            enqueue(s, "publish_content", project.id, content_id=it.id)
     pipeline.event(s, project.id, f"PR pitch drafted for {c.name}: {it.title[:60]} (PR > Journalists)", "action")
     return {"item": True}
 
@@ -791,3 +803,19 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+
+@job("pr_score")
+def _pr_score(s, project, payload):
+    from app import prcampaigns
+    from app.models import PRCampaign, PRCampaignMember
+
+    camp = s.get(PRCampaign, payload["campaign_id"])
+    if not camp or camp.project_id != project.id:
+        return {"skipped": True}
+    q = select(PRCampaignMember).where(PRCampaignMember.campaign_id == camp.id)
+    if not payload.get("all"):
+        q = q.where(PRCampaignMember.score.is_(None))
+    n = prcampaigns.score_members(s, camp, s.scalars(q.limit(400)).all())
+    pipeline.event(s, project.id, f"PR campaign '{camp.name}': fit scored for {n} journalists.", "info")
+    return {"scored": n}

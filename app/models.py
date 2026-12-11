@@ -497,3 +497,30 @@ class PRListMember(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     list_id: Mapped[int] = mapped_column(ForeignKey("pr_lists.id", ondelete="CASCADE"), index=True)
     journalist_id: Mapped[int] = mapped_column(ForeignKey("pr_journalists.id", ondelete="CASCADE"), index=True)
+
+
+class PRCampaign(TimestampMixin, Base):
+    __tablename__ = "pr_campaigns"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(200))
+    story_id: Mapped[int | None] = mapped_column(ForeignKey("pr_stories.id", ondelete="SET NULL"), nullable=True)
+    status: Mapped[str] = mapped_column(String(20), default="active", index=True)  # active | paused | done
+    settings: Mapped[dict] = mapped_column(JSON, default=dict)  # followups, followup_days, auto_approve, goal
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+
+
+class PRCampaignMember(TimestampMixin, Base):
+    __tablename__ = "pr_campaign_members"
+    __table_args__ = (UniqueConstraint("campaign_id", "journalist_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    campaign_id: Mapped[int] = mapped_column(ForeignKey("pr_campaigns.id", ondelete="CASCADE"), index=True)
+    journalist_id: Mapped[int] = mapped_column(ForeignKey("pr_journalists.id", ondelete="CASCADE"), index=True)
+    contact_id: Mapped[int | None] = mapped_column(ForeignKey("contacts.id", ondelete="SET NULL"), nullable=True)
+    stage: Mapped[str] = mapped_column(String(20), default="to_pitch", index=True)
+    score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    score_reason: Mapped[str] = mapped_column(Text, default="")
+    content_id: Mapped[int | None] = mapped_column(ForeignKey("content_items.id", ondelete="SET NULL"), nullable=True)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    data: Mapped[dict] = mapped_column(JSON, default=dict)
+    journalist = relationship("PRJournalist", lazy="joined")

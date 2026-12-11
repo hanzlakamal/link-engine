@@ -260,6 +260,12 @@ def bulk(s: Session, ids: list[int], action: str, value: str = "", project_id: i
         for j in js:
             j.do_not_contact, n = action == "dnc", n + 1
             log(s, j.id, "note", "Marked do not contact" if action == "dnc" else "Do not contact removed", project_id, user_id=user_id)
+    elif action == "add_to_campaign":
+        from app import prcampaigns
+        from app.models import PRCampaign
+        camp = s.get(PRCampaign, int(value))
+        r = prcampaigns.add_members(s, camp, ids) if camp else {"added": 0}
+        return {"done": r["added"], "skipped": r.get("skipped", 0)}
     elif action == "add_to_project" and project_id:
         for j in js:
             relation(s, project_id, j.id)

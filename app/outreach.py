@@ -10,7 +10,7 @@ import imaplib
 import json
 import re
 import secrets
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from email.utils import parseaddr
 from zoneinfo import ZoneInfo
 
@@ -175,6 +175,8 @@ def send_email(s: Session, project: Project, item: ContentItem, test_to: str = "
     if r.get("status") == "sent":
         if not test_to:
             contact.status, contact.last_contacted = "contacted", utcnow()
+            from app import prcampaigns  # PR CRM timeline + campaign board
+            prcampaigns.on_sent(s, item, contact)
         return True, f"Sent to {contact.email}" + (f" (from {r['from']})" if r.get("from") else ""), r.get("message_id", "")
     reason = r.get("reason", "")
     if r.get("status") == "deferred" or reason in ("no_mailbox_in_pool", "daily_limit"):
@@ -200,6 +202,7 @@ def apply_engine_events(s: Session) -> dict:
     after = int(row.value or 0)
     while True:
         d = _engine("GET", "/v1/events", params={"after": after, "limit": 200})
+        from app import prcampaigns
         for ev in d["events"]:
             m = re.match(r"ci(\d+)$", ev.get("client_ref") or "")
             it = s.get(ContentItem, int(m.group(1))) if m else None
@@ -210,9 +213,11 @@ def apply_engine_events(s: Session) -> dict:
             if ev["type"] == "bounce":
                 if data.get("hard", True):
                     c.status = "bounced"
+                    prcampaigns.on_event(s, it, c, "bounce")
                 out["bounces"] += 1
             elif ev["type"] in ("unsubscribe", "complaint"):
                 c.status = "unsubscribed"
+                prcampaigns.on_event(s, it, c, "unsubscribe")
                 out["unsubscribes"] += 1
             elif ev["type"] == "reply":
                 project = s.get(Project, it.project_id)
@@ -221,6 +226,7 @@ def apply_engine_events(s: Session) -> dict:
                 subject = data.get("subject") or ""
                 res = ai.classify_reply(project.name, project.domain, subject, data.get("snippet") or "", sender)
                 c.data = {**(c.data or {}), "last_reply": res.get("summary", ""), "label": res.get("label", "")}
+                prcampaigns.on_event(s, it, c, "reply", res.get("summary", ""), res.get("label", ""))
                 if res.get("label") == "link_placed" and c.opportunity_id:
                     s.get(Opportunity, c.opportunity_id).status = "done"
                 if res.get("draft_reply"):
@@ -238,14 +244,25 @@ def apply_engine_events(s: Session) -> dict:
 def due_followups(s: Session, project: Project) -> list[ContentItem]:
     cfg = project_cfg(project)
     ramp = cfg["limits"]["email_ramp"]
-    if not ramp.get("followups"):
+    from app.models import PRCampaign
+    camps = {c.id: c for c in s.scalars(select(PRCampaign).where(PRCampaign.project_id == project.id))}
+    if not ramp.get("followups") and not camps:
         return []
-    cutoff = utcnow() - timedelta(days=ramp.get("followup_days", 5))
+    cutoff = utcnow() - timedelta(days=min([ramp.get("followup_days", 5)] + [(c.settings or {}).get("followup_days", 4) for c in camps.values()]))
     out = []
     for it in s.scalars(select(ContentItem).where(ContentItem.project_id == project.id, ContentItem.channel.in_(("email", "outreach_email")),
                         ContentItem.status == "published", ContentItem.updated_at <= cutoff)):
         d = it.data or {}
-        if d.get("step", 1) > ramp["followups"] or d.get("followed_up"):
+        camp = camps.get(d.get("campaign_id"))
+        if camp:  # PR campaigns carry their own sequence; paused/done campaigns stop following up
+            cs = camp.settings or {}
+            upd = it.updated_at if it.updated_at.tzinfo else it.updated_at.replace(tzinfo=timezone.utc)
+            if camp.status != "active" or upd > utcnow() - timedelta(days=cs.get("followup_days", 4)):
+                continue
+            max_steps = cs.get("followups", 2)
+        else:
+            max_steps = ramp.get("followups", 0)
+        if d.get("step", 1) > max_steps or d.get("followed_up"):
             continue
         c = s.get(Contact, it.contact_id) if it.contact_id else None
         if c and c.status == "contacted":

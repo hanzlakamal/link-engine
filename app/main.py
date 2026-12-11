@@ -1858,3 +1858,4 @@ from app import pr_routes  # noqa: E402
 pr_routes.register(app, templates=templates, get_db=get_db, _project=_project, me=me, enqueue=enqueue, platform_modules=platform_modules)
 from app import prcrm_routes  # noqa: E402
 prcrm_routes.register(app, templates=templates, get_db=get_db, me=me, paginate=paginate)
+prcrm_routes.register_campaigns(app, templates=templates, get_db=get_db, me=me, enqueue=enqueue)

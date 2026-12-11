@@ -11,7 +11,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app import prcrm
-from app.models import PR_STAGES, PRActivity, PRJournalist, PRList, PROutlet, PRRelation, Project
+from app.models import PR_STAGES, PRActivity, PRCampaign, PRJournalist, PRList, PROutlet, PRRelation, Project
 
 FILTERS = ("q", "beat", "tag", "country", "dr_min", "dr_max", "email", "list_id", "dnc", "sort", "stage", "project")
 
@@ -42,6 +42,7 @@ def register(app, *, templates, get_db, me, paginate):
         return templates.TemplateResponse(request, "media.html", {
             "shell": shell(db, request), "view": "people", "rows": rows, "pg": pg, "f": f, "qs": qs, "extra": "&" + qs if qs else "", "rel": rel, "pid": pid,
             "lists": lists, "counts": prcrm.list_counts(db, lists, pid), "stages": PR_STAGES,
+            "campaigns": db.scalars(select(PRCampaign).where(PRCampaign.status != "done")).all(),
             "projects": db.scalars(select(Project).order_by(Project.name)).all(),
             "total_all": db.scalar(select(func.count(PRJournalist.id))) or 0,
             "n_outlets": db.scalar(select(func.count(PROutlet.id))) or 0})
@@ -149,7 +150,7 @@ def register(app, *, templates, get_db, me, paginate):
         res = prcrm.bulk(db, ids, action, fm_value, pid, u.id)
         db.commit()
         sep = "&" if "?" in back else "?"
-        return RedirectResponse(f"{back}{sep}msg={res['done']} updated" + (f", {res['kept']} kept (already emailed)" if res.get("kept") else ""), status_code=303)
+        return RedirectResponse(f"{back}{sep}msg={res['done']} updated" + (f", {res['kept']} kept (already emailed)" if res.get("kept") else "") + (f", {res['skipped']} skipped (no email / do not contact)" if res.get("skipped") else ""), status_code=303)
 
     @app.post("/media/lists")
     async def list_save(request: Request, db: Session = Depends(get_db)):
@@ -280,3 +281,140 @@ def register_shell(app, *, templates, get_db):
         rows = db.scalars(q.order_by(Opportunity.created_at.desc()).limit(300)).all()
         names = {p.id: p.name for p in sh["projects"]}
         return templates.TemplateResponse(request, "crm_requests.html", {"shell": sh, "rows": rows, "names": names, "status": status})
+
+
+# ---------------- campaigns ----------------
+def register_campaigns(app, *, templates, get_db, me, enqueue):
+    from app import prcampaigns
+    from app.models import ContentItem, PRCampaign, PRCampaignMember, PRStory
+
+    def camp_or_404(db, cid):
+        c = db.get(PRCampaign, cid)
+        if not c:
+            raise HTTPException(404)
+        return c
+
+    @app.get("/crm/campaigns", response_class=HTMLResponse)
+    def campaigns(request: Request, db: Session = Depends(get_db)):
+        sh = shell(db, request)
+        q = select(PRCampaign).order_by(PRCampaign.status == "done", PRCampaign.id.desc())
+        if sh["pid"]:
+            q = q.where(PRCampaign.project_id == sh["pid"])
+        rows = db.scalars(q).all()
+        return templates.TemplateResponse(request, "crm_campaigns.html", {"shell": sh, "view": "list", "rows": rows, "stages": PR_STAGES,
+                                                                          "st": prcampaigns.stats(db, [c.id for c in rows]),
+                                                                          "names": {p.id: p.name for p in sh["projects"]}})
+
+    @app.get("/crm/campaigns/new", response_class=HTMLResponse)
+    def campaign_new(request: Request, db: Session = Depends(get_db)):
+        sh = shell(db, request)
+        stories = db.scalars(select(PRStory).where(PRStory.status == "active").order_by(PRStory.id.desc())).all()
+        lists = db.scalars(select(PRList).order_by(PRList.name)).all()
+        return templates.TemplateResponse(request, "crm_campaigns.html", {"shell": sh, "view": "new", "stories": stories, "lists": lists,
+                                                                          "counts": prcrm.list_counts(db, lists, None)})
+
+    @app.post("/crm/campaigns/new")
+    async def campaign_create(request: Request, db: Session = Depends(get_db)):
+        fm, u = await request.form(), me(request)
+        pid = int(fm.get("project_id") or 0)
+        if not db.get(Project, pid):
+            raise HTTPException(400, "pick a project")
+        story_id = int(fm["story_id"]) if str(fm.get("story_id") or "").isdigit() else None
+        if not story_id and str(fm.get("story_title") or "").strip():
+            st = PRStory(project_id=pid, kind=str(fm.get("story_kind") or "announcement"), title=str(fm["story_title"])[:300],
+                         angle=str(fm.get("story_angle") or ""), facts=str(fm.get("story_facts") or ""), asset_url=str(fm.get("story_asset") or ""))
+            db.add(st)
+            db.flush()
+            story_id = st.id
+        camp = prcampaigns.create(db, pid, str(fm.get("name") or ""), story_id, {
+            "followups": max(0, min(3, int(fm.get("followups") or 2))), "followup_days": max(2, min(14, int(fm.get("followup_days") or 4))),
+            "auto_approve": bool(fm.get("auto_approve")), "goal": str(fm.get("goal") or "")[:500]}, u.id)
+        src = str(fm.get("source") or "")
+        ids = []
+        if src.startswith("list:"):
+            ids = prcrm.ids_for(db, {"list_id": src[5:]})
+        elif src == "filter":
+            ids = prcrm.ids_for(db, {k: str(fm.get("f_" + k) or "") for k in ("beat", "country", "dr_min", "tag") if fm.get("f_" + k)})
+        res = prcampaigns.add_members(db, camp, ids[:2000])
+        topics = [t.strip() for t in str(fm.get("find_topics") or "").splitlines() if t.strip()][:10]
+        if topics:
+            enqueue(db, "pr_find_journalists", pid, topics=topics)
+        if res["added"] and fm.get("score"):
+            enqueue(db, "pr_score", pid, campaign_id=camp.id)
+        db.commit()
+        msg = f"Campaign created with {res['added']} journalists" + (f" ({res['skipped']} skipped: no email or do not contact)" if res["skipped"] else "")
+        return RedirectResponse(f"/crm/campaigns/{camp.id}?msg={msg}", status_code=303)
+
+    @app.get("/crm/campaigns/{cid}", response_class=HTMLResponse)
+    def campaign_view(cid: int, request: Request, tab: str = "board", db: Session = Depends(get_db)):
+        camp = camp_or_404(db, cid)
+        members = db.scalars(select(PRCampaignMember).where(PRCampaignMember.campaign_id == cid)
+                             .order_by(PRCampaignMember.score.desc().nulls_last(), PRCampaignMember.id)).all()
+        items = {i.id: i for i in db.scalars(select(ContentItem).where(ContentItem.id.in_([m.content_id for m in members if m.content_id])))} if members else {}
+        lists = db.scalars(select(PRList).order_by(PRList.name)).all()
+        from app.models import Job
+        busy = db.scalars(select(Job).where(Job.project_id == camp.project_id, Job.type.in_(("pr_pitch", "pr_score", "pr_find_journalists")),
+                                            Job.status.in_(("queued", "running")))).all()
+        return templates.TemplateResponse(request, "crm_campaigns.html", {
+            "shell": shell(db, request), "view": "camp", "tab": tab, "c": camp, "members": members, "items": items, "stages": PR_STAGES,
+            "story": db.get(PRStory, camp.story_id) if camp.story_id else None, "st": prcampaigns.stats(db, [cid])[cid],
+            "drafts": prcampaigns.drafts(db, camp), "n_to_draft": len(prcampaigns.to_draft(db, camp)), "lists": lists,
+            "contacts": {m.contact_id: m.journalist.name + " <" + (m.journalist.email or "") + ">" for m in members}, "busy": busy, "project": db.get(Project, camp.project_id)})
+
+    @app.post("/crm/campaigns/{cid}/do/{action}")
+    async def campaign_do(cid: int, action: str, request: Request, db: Session = Depends(get_db)):
+        camp, fm, u = camp_or_404(db, cid), await request.form(), me(request)
+        tab, msg = str(fm.get("tab") or "board"), ""
+        if action == "stage":  # drag & drop on the board
+            m = db.get(PRCampaignMember, int(fm.get("member_id") or 0))
+            if not m or m.campaign_id != cid:
+                raise HTTPException(404)
+            prcampaigns.set_stage(db, m, str(fm.get("stage")), u.id)
+            db.commit()
+            return {"ok": True}
+        if action == "draft":
+            if not camp.story_id:
+                raise HTTPException(400, "This campaign has no story; add one first")
+            todo = prcampaigns.to_draft(db, camp)[: int(fm.get("limit") or 25)]
+            for m in todo:
+                enqueue(db, "pr_pitch", camp.project_id, contact_id=m.contact_id, story_id=camp.story_id, campaign_id=cid)
+            msg = f"Drafting {len(todo)} personalised pitches. They appear under Drafts in a minute or two."
+        elif action == "score":
+            enqueue(db, "pr_score", camp.project_id, campaign_id=cid, all=bool(fm.get("all")))
+            msg = "Scoring fit with AI. Refresh in a minute."
+        elif action == "add":
+            src = str(fm.get("source") or "")
+            ids = prcrm.ids_for(db, {"list_id": src[5:]}) if src.startswith("list:") else [int(i) for i in fm.getlist("id")]
+            r = prcampaigns.add_members(db, camp, ids)
+            msg = f"{r['added']} added" + (f", {r['skipped']} skipped (no email / do not contact)" if r["skipped"] else "")
+        elif action in ("approve", "reject", "save", "approve_all"):
+            todo = prcampaigns.drafts(db, camp) if action == "approve_all" else [db.get(ContentItem, int(fm.get("content_id") or 0))]
+            for it in todo:
+                if not it or (it.data or {}).get("campaign_id") != cid:
+                    raise HTTPException(404)
+                if action != "approve_all":
+                    it.title, it.body = str(fm.get("title") or it.title)[:300], str(fm.get("body") or it.body)
+                if action in ("approve", "approve_all"):
+                    it.status, it.approved_by = "approved", u.id
+                    enqueue(db, "publish_content", camp.project_id, content_id=it.id, user_id=u.id)
+                elif action == "reject":
+                    it.status = "rejected"
+            msg = {"approve": "Approved: it sends in the next sending window", "approve_all": f"{len(todo)} approved: they send in the next sending window",
+                   "reject": "Rejected", "save": "Saved"}[action]
+        elif action == "remove":
+            ids = [int(i) for i in fm.getlist("member_id")]
+            for m in db.scalars(select(PRCampaignMember).where(PRCampaignMember.campaign_id == cid, PRCampaignMember.id.in_(ids))):
+                if not m.sent_at:
+                    db.delete(m)
+            msg = "Removed (anyone already pitched stays)"
+        elif action == "status":
+            camp.status = str(fm.get("status") or "active") if fm.get("status") in ("active", "paused", "done") else camp.status
+        elif action == "settings":
+            camp.name = str(fm.get("name") or camp.name)[:200]
+            camp.settings = {**(camp.settings or {}), "followups": max(0, min(3, int(fm.get("followups") or 0))),
+                             "followup_days": max(2, min(14, int(fm.get("followup_days") or 4))), "auto_approve": bool(fm.get("auto_approve"))}
+            msg = "Saved"
+        else:
+            raise HTTPException(400)
+        db.commit()
+        return RedirectResponse(f"/crm/campaigns/{cid}?tab={tab}" + (f"&msg={msg}" if msg else ""), status_code=303)

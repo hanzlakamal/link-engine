@@ -39,11 +39,12 @@
 <div class="bulkbar" id="bb" style="display:none"><b id="bn"></b><a href="#" id="selall" style="color:inherit;opacity:.8">Select all {{ pg.total }}</a>
 <select class="input" name="action" id="bact" required style="width:auto;height:30px"><option value="">Action…</option><option value="add_to_list">Add to list</option><option value="new_list">Add to new list</option>
 {% if f.list_id %}<option value="remove_from_list">Remove from this list</option>{% endif %}<option value="tag">Add tag</option><option value="untag">Remove tag</option>
-<option value="add_to_project">Add to project</option>{% if pid %}<option value="stage">Set stage</option><option value="remove_from_project">Remove from project</option>{% endif %}
+{% if campaigns %}<option value="add_to_campaign">Add to campaign</option>{% endif %}<option value="add_to_project">Add to project</option>{% if pid %}<option value="stage">Set stage</option><option value="remove_from_project">Remove from project</option>{% endif %}
 <option value="dnc">Do not contact</option><option value="undnc">Allow contact again</option><option value="delete">Delete (never emailed only)</option></select>
 <select class="input" name="value" id="v_list" hidden style="width:auto;height:30px">{% for l in lists if l.kind=='static' %}<option value="{{ l.id }}">{{ l.name }}</option>{% endfor %}{% if f.list_id %}<option value="{{ f.list_id }}" hidden>this list</option>{% endif %}</select>
 <select class="input" name="value" id="v_stage" hidden style="width:auto;height:30px">{% for s in stages %}<option value="{{ s }}">{{ s|replace('_',' ')|capitalize }}</option>{% endfor %}</select>
 <select class="input" name="project_id" id="v_proj" hidden style="width:auto;height:30px">{% for p in projects %}<option value="{{ p.id }}" {{ 'selected' if pid==p.id }}>{{ p.name }}</option>{% endfor %}</select>
+<select class="input" name="value" id="v_camp" hidden style="width:auto;height:30px">{% for cp in campaigns %}<option value="{{ cp.id }}">{{ cp.name }}</option>{% endfor %}</select>
 <input class="input" name="value" id="v_text" placeholder="Tag / list name" hidden style="width:150px;height:30px"><button class="btn primary">Apply</button></div></form>
 {% if pg.pages > 1 %}<div class="pager"><span>{{ pg.total }} · page {{ pg.page }} of {{ pg.pages }}</span>{% if pg.page > 1 %}<a class="btn sm" href="?page={{ pg.page - 1 }}{{ extra }}">Previous</a>{% endif %}{% if pg.page < pg.pages %}<a class="btn sm" href="?page={{ pg.page + 1 }}{{ extra }}">Next</a>{% endif %}</div>{% endif %}
 </div></div>
@@ -52,8 +53,8 @@ const cks=[...document.querySelectorAll('.ck')],bb=document.getElementById('bb')
 function upd(){const n=cks.filter(c=>c.checked).length;bb.style.display=n||ball.value?'flex':'none';document.getElementById('bn').textContent=ball.value?'All {{ pg.total }} selected':n+' selected';cks.forEach(c=>c.closest('tr').classList.toggle('sel',c.checked));}
 cks.forEach(c=>c.onchange=()=>{ball.value='';upd()});document.getElementById('ca').onchange=e=>{cks.forEach(c=>c.checked=e.target.checked);ball.value='';upd()};
 document.getElementById('selall').onclick=e=>{e.preventDefault();cks.forEach(c=>c.checked=true);ball.value='1';upd()};
-const act=document.getElementById('bact'),show={add_to_list:'v_list',remove_from_list:'v_list',stage:'v_stage',add_to_project:'v_proj',tag:'v_text',untag:'v_text',new_list:'v_text'};
-act.onchange=()=>{['v_list','v_stage','v_proj','v_text'].forEach(id=>{const el=document.getElementById(id);el.hidden=show[act.value]!==id;el.disabled=el.hidden&&id!=='v_proj'});
+const act=document.getElementById('bact'),show={add_to_list:'v_list',remove_from_list:'v_list',stage:'v_stage',add_to_project:'v_proj',tag:'v_text',untag:'v_text',new_list:'v_text',add_to_campaign:'v_camp'};
+act.onchange=()=>{['v_list','v_stage','v_proj','v_text','v_camp'].forEach(id=>{const el=document.getElementById(id);el.hidden=show[act.value]!==id;el.disabled=el.hidden&&id!=='v_proj'});
  if(act.value==='remove_from_list')document.getElementById('v_list').value='{{ f.list_id }}';};act.onchange();
 document.getElementById('bf').onsubmit=()=>act.value!=='delete'||confirm('Delete the selected people? Anyone already emailed is kept.');
 </script>

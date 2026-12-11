@@ -1,0 +1,102 @@
+{% extends "crm_base.html" %}{% from "_ic.html" import ic %}
+{% block title %}{{ c.name if view == 'camp' else 'Campaigns' }}{% endblock %}
+{% block heading %}{% if view == 'camp' %}<a href="/crm/campaigns" class="muted" style="font-weight:500">Campaigns</a> / {{ c.name }}{% elif view == 'new' %}New campaign{% else %}Campaigns{% endif %}{% endblock %}
+{% block actions %}{% if view == 'list' %}<a class="btn primary" href="/crm/campaigns/new">+ New campaign</a>
+{% elif view == 'camp' %}<form method="post" action="/crm/campaigns/{{ c.id }}/do/status" class="inline"><input type="hidden" name="tab" value="{{ tab }}">
+{% if c.status == 'active' %}<button class="btn" name="status" value="paused">Pause</button>{% else %}<button class="btn" name="status" value="active">Resume</button>{% endif %}<button class="btn ghost" name="status" value="done">Mark done</button></form>{% endif %}{% endblock %}
+{% block body %}
+<style>.kcol{background:var(--panel-2);border:1px solid var(--line);border-radius:var(--r-lg);min-height:300px;display:flex;flex-direction:column}
+.kcol.over{outline:2px dashed var(--accent)}.kcol .col-b{padding:8px;display:flex;flex-direction:column;gap:8px;flex:1}.kcard .fit{float:right}
+.wiz .step{display:none}.wiz .step.on{display:block}.steps{display:flex;gap:8px;margin-bottom:14px}.steps span{flex:1;padding:8px 10px;border-radius:8px;background:var(--panel-2);font-size:13px;color:var(--muted)}.steps span.on{background:var(--accent-soft);color:var(--accent-text);font-weight:600}
+.src label{display:block;padding:10px 12px;border:1px solid var(--line);border-radius:8px;margin-bottom:8px;cursor:pointer}.src label:has(input:checked){border-color:var(--accent);background:var(--accent-soft)}</style>
+
+{% if view == 'list' %}
+{% if not rows %}<div class="card"><div class="empty"><h3>No campaigns yet</h3>A campaign = one story pitched to a set of journalists, with follow-ups and a board.<br><br><a class="btn primary" href="/crm/campaigns/new">+ New campaign</a></div></div>{% endif %}
+<div class="grid g-3">{% for c in rows %}{% set s = st[c.id] %}
+<a class="card" href="/crm/campaigns/{{ c.id }}" style="color:inherit;display:block"><div class="card-h"><h2 class="ellipsis">{{ c.name }}</h2><span class="pill {{ 'ok' if c.status=='active' else 'warn' if c.status=='paused' else 'plain' }}" style="margin-left:auto">{{ c.status }}</span></div>
+<div class="card-b"><div class="cell-sub" style="margin-bottom:10px">{{ names.get(c.project_id) }} · {{ s.total }} journalists{% if s.drafts %} · <b>{{ s.drafts }} drafts to review</b>{% endif %}</div>
+<div class="grid g-3" style="gap:8px;margin-bottom:10px"><div><div class="cell-sub">Sent</div><b>{{ s.sent }}</b></div><div><div class="cell-sub">Reply rate</div><b>{{ s.reply_rate }}%</b></div><div><div class="cell-sub">Covered</div><b>{{ s.covered }}</b></div></div>
+<div style="display:flex;height:6px;border-radius:3px;overflow:hidden;background:var(--hover)">{% for stg, col in [('pitched','var(--accent)'),('opened','var(--info)'),('replied','var(--info)'),('interested','var(--ok)'),('covered','var(--ok)'),('declined','var(--bad)')] %}{% if s.total %}<i style="width:{{ 100 * s[stg] / s.total }}%;background:{{ col }}"></i>{% endif %}{% endfor %}</div></div></a>
+{% endfor %}</div>
+
+{% elif view == 'new' %}
+<form method="post" class="card wiz" style="max-width:860px" id="wiz"><div class="card-b">
+<div class="steps"><span class="on">1 · Story</span><span>2 · Journalists</span><span>3 · Follow-ups</span></div>
+<div class="step on">
+<div class="form-grid"><label class="field">Project<select class="input" name="project_id" required>{% for p in shell.projects %}<option value="{{ p.id }}" {{ 'selected' if shell.pid == p.id }}>{{ p.name }}</option>{% endfor %}</select></label>
+<label class="field">Campaign name<input class="input" name="name" placeholder="e.g. Shopify alt-text study, Jan" required></label>
+<label class="field full">Story to pitch<select class="input" name="story_id" id="storySel"><option value="">+ Write a new story</option>{% for s in stories %}<option value="{{ s.id }}" data-p="{{ s.project_id }}">{{ s.title }} ({{ s.kind }})</option>{% endfor %}</select>
+<span class="help">The AI writes every pitch from these facts only, and opens each one with a reference to the journalist's own recent article.</span></label></div>
+<div id="newStory" class="form-grid" style="margin-top:8px"><label class="field">Kind<select class="input" name="story_kind"><option value="data">Data study</option><option value="reactive">Reactive comment</option><option value="announcement">Announcement</option><option value="asset">Asset / tool</option></select></label>
+<label class="field">Headline<input class="input" name="story_title" placeholder="74% of Shopify stores load trackers before consent"></label>
+<label class="field full">Angle (why a journalist cares)<textarea class="input" name="story_angle" rows="2" style="height:auto;padding:8px"></textarea></label>
+<label class="field full">Facts the pitch may use<textarea class="input" name="story_facts" rows="5" style="height:auto;padding:8px" placeholder="One fact per line, with numbers and source"></textarea></label>
+<label class="field full">Link to the full data / asset (optional)<input class="input" name="story_asset"></label></div></div>
+<div class="step src">
+<label><input type="radio" name="source" value="" checked> <b>Start empty</b> <span class="cell-sub">add journalists later from Prospects</span></label>
+{% for l in lists %}<label><input type="radio" name="source" value="list:{{ l.id }}"> <b>List: {{ l.name }}</b> <span class="cell-sub">{{ counts[l.id] }} people{{ ' · smart' if l.kind=='smart' }}</span></label>{% endfor %}
+<label><input type="radio" name="source" value="filter"> <b>Filter the database</b><div class="row" style="gap:6px;margin-top:8px;flex-wrap:wrap"><input class="input" name="f_beat" placeholder="Beat" style="width:140px"><input class="input" name="f_country" placeholder="Country" style="width:110px"><input class="input" name="f_dr_min" placeholder="Outlet DR min" style="width:120px"><input class="input" name="f_tag" placeholder="Tag" style="width:110px"></div></label>
+<label class="field" style="border:0;padding:6px 0">Also find new writers on these topics (one per line, optional)<textarea class="input" name="find_topics" rows="3" style="height:auto;padding:8px" placeholder="shopify accessibility&#10;ecommerce privacy"></textarea><span class="help">Searches recent articles, finds the authors and their emails, and adds them to the database. Add them to this campaign from Prospects when they appear.</span></label>
+<label style="border:0;padding:0"><input type="checkbox" name="score" checked> Score each journalist's fit with AI from their recent articles</label></div>
+<div class="step"><div class="form-grid"><label class="field">Follow-ups<select class="input" name="followups"><option value="0">None</option><option value="1">1</option><option value="2" selected>2</option><option value="3">3</option></select></label>
+<label class="field">Days between<input class="input" name="followup_days" value="4" inputmode="numeric"></label>
+<label class="field full"><span><input type="checkbox" name="auto_approve"> Send pitches without my review</span><span class="help">Off (recommended): every pitch waits under Drafts for your OK. Replies, bounces and unsubscribes stop follow-ups automatically.</span></label></div></div>
+<div class="row" style="margin-top:16px"><button type="button" class="btn" id="prev" hidden>Back</button><span class="spacer" style="flex:1"></span><button type="button" class="btn primary" id="next">Next</button><button class="btn primary" id="create" hidden>Create campaign</button></div>
+</div></form>
+<script>let st=0;const steps=[...document.querySelectorAll('.wiz .step')],tabs=[...document.querySelectorAll('.steps span')];
+function go(n){st=n;steps.forEach((s,i)=>s.classList.toggle('on',i===n));tabs.forEach((s,i)=>s.classList.toggle('on',i<=n));prev.hidden=n===0;next.hidden=n===2;create.hidden=n!==2;}
+next.onclick=()=>{if(st===0&&!document.querySelector('[name=name]').value){document.querySelector('[name=name]').focus();return}go(st+1)};prev.onclick=()=>go(st-1);
+const ss=document.getElementById('storySel'),ns=document.getElementById('newStory');ss.onchange=()=>ns.hidden=!!ss.value;</script>
+
+{% elif view == 'camp' %}
+{% if story %}<div class="banner" style="margin-bottom:12px"><b>Story:</b> {{ story.title }}{% if c.status != 'active' %} · <b>campaign {{ c.status }}</b>{% endif %}</div>{% else %}<div class="banner bad" style="margin-bottom:12px">No story on this campaign: pitches can't be drafted.</div>{% endif %}
+{% if busy %}<div class="banner" style="margin-bottom:12px">Working: {{ busy|length }} task(s) ({{ busy|map(attribute='type')|unique|join(', ')|replace('pr_','') }}). Refresh in a minute.</div>{% endif %}
+<div class="grid g-4" style="margin-bottom:14px">{% for l,v in [('Journalists', st.total), ('Pitched', st.sent), ('Reply rate', st.reply_rate ~ '%'), ('Covered', st.covered)] %}<div class="card kpi"><div class="label">{{ l }}</div><div class="value">{{ v }}</div></div>{% endfor %}</div>
+<div class="row" style="margin-bottom:12px;flex-wrap:wrap;gap:8px">
+<div class="chips" style="margin:0">{% for t,l in [('board','Board'),('table','Table'),('drafts','Drafts' ~ (' (' ~ drafts|length ~ ')' if drafts else '')),('settings','Settings')] %}<a class="chip {{ 'on' if tab==t }}" href="?tab={{ t }}">{{ l }}</a>{% endfor %}</div><span style="flex:1"></span>
+<form method="post" action="/crm/campaigns/{{ c.id }}/do/score" class="inline"><input type="hidden" name="tab" value="{{ tab }}"><button class="btn">{{ ic('bolt') }}Score fit</button></form>
+<form method="post" action="/crm/campaigns/{{ c.id }}/do/draft" class="inline"><input type="hidden" name="tab" value="drafts"><button class="btn primary" {{ 'disabled' if not n_to_draft or not story }}>{{ ic('mail') }}Draft {{ n_to_draft }} pitches</button></form>
+<details style="position:relative"><summary class="btn">+ Add journalists</summary><form method="post" action="/crm/campaigns/{{ c.id }}/do/add" class="card" style="position:absolute;right:0;z-index:5;padding:12px;width:280px;margin-top:6px">
+<select class="input" name="source">{% for l in lists %}<option value="list:{{ l.id }}">{{ l.name }}</option>{% endfor %}</select><p class="cell-sub">Or select people in <a href="/media">Prospects</a> and use “Add to campaign”.</p><button class="btn primary sm">Add</button></form></details></div>
+
+{% if tab == 'board' %}
+<div class="board">{% for s in stages %}<div class="kcol" data-stage="{{ s }}"><div class="col-h">{{ s|replace('_',' ')|capitalize }} <span class="n">{{ members|selectattr('stage','equalto',s)|list|length }}</span></div><div class="col-b">
+{% for m in members if m.stage == s %}{% set j = m.journalist %}{% set it = items.get(m.content_id) %}
+<div class="kcard" draggable="true" data-id="{{ m.id }}" onclick="openPerson({{ j.id }})"><div class="d">{{ j.name }}{% if m.score is not none %}<span class="pill {{ 'ok' if m.score >= 70 else 'warn' if m.score >= 40 else 'bad' }} fit" title="{{ m.score_reason }}">{{ m.score|int }}</span>{% endif %}</div>
+<div class="cell-sub">{{ j.outlet.name if j.outlet else j.email }}{% if j.outlet and j.outlet.dr is not none %} · DR {{ j.outlet.dr|int }}{% endif %}</div>
+{% if it and it.status == 'pending_approval' %}<span class="pill warn" style="margin-top:6px">draft to review</span>{% elif it and it.status in ('approved','scheduled') %}<span class="pill info" style="margin-top:6px">sending</span>{% endif %}</div>
+{% endfor %}</div></div>{% endfor %}</div>
+<script>let dragId=null;document.querySelectorAll('.kcard').forEach(k=>{k.ondragstart=()=>{dragId=k.dataset.id;k.style.opacity=.5};k.ondragend=()=>k.style.opacity=1});
+document.querySelectorAll('.kcol').forEach(col=>{col.ondragover=e=>{e.preventDefault();col.classList.add('over')};col.ondragleave=()=>col.classList.remove('over');
+col.ondrop=async e=>{e.preventDefault();col.classList.remove('over');const card=document.querySelector(`.kcard[data-id="${dragId}"]`);col.querySelector('.col-b').appendChild(card);
+const r=await fetch('/crm/campaigns/{{ c.id }}/do/stage',{method:'POST',body:new URLSearchParams({member_id:dragId,stage:col.dataset.stage})});
+if(!r.ok){alert('Could not move: '+r.status);location.reload()}document.querySelectorAll('.kcol').forEach(c=>c.querySelector('.n').textContent=c.querySelectorAll('.kcard').length)}});</script>
+
+{% elif tab == 'table' %}
+<form method="post" action="/crm/campaigns/{{ c.id }}/do/remove"><input type="hidden" name="tab" value="table">
+<div class="table-wrap"><table class="t"><thead><tr><th class="chk"></th><th>Journalist</th><th>Outlet</th><th class="r">DR</th><th class="r">Fit</th><th>Why</th><th>Stage</th><th>Pitch</th><th>Sent</th></tr></thead><tbody>
+{% for m in members %}{% set j = m.journalist %}{% set it = items.get(m.content_id) %}<tr onclick="if(!event.target.closest('input,a'))openPerson({{ j.id }})"><td class="chk"><input type="checkbox" name="member_id" value="{{ m.id }}"></td>
+<td><div class="cell-main">{{ j.name }}</div><div class="cell-sub">{{ j.email }}</div></td><td>{{ j.outlet.name if j.outlet else '' }}</td><td class="r num">{{ j.outlet.dr|int if j.outlet and j.outlet.dr is not none else '' }}</td>
+<td class="r num">{{ m.score|int if m.score is not none else '' }}</td><td class="cell-sub" style="white-space:normal;max-width:280px">{{ m.score_reason }}</td>
+<td><span class="pill plain">{{ m.stage|replace('_',' ') }}</span></td><td class="cell-sub">{{ it.status|replace('_',' ') if it else '—' }}</td><td class="cell-sub">{{ m.sent_at.strftime('%d %b') if m.sent_at else '' }}</td></tr>
+{% else %}<tr><td colspan="9"><div class="empty">No journalists yet. Use “+ Add journalists”.</div></td></tr>{% endfor %}</tbody></table></div>
+{% if members %}<button class="btn sm danger" style="margin-top:8px">Remove selected (not yet pitched)</button>{% endif %}</form>
+
+{% elif tab == 'drafts' %}
+{% if drafts %}<form method="post" action="/crm/campaigns/{{ c.id }}/do/approve_all" style="margin-bottom:12px" onsubmit="return confirm('Approve all {{ drafts|length }} drafts? They send in the next sending window.')"><input type="hidden" name="tab" value="drafts"><button class="btn primary">{{ ic('check') }}Approve all {{ drafts|length }}</button></form>{% endif %}
+{% for it in drafts %}<form method="post" class="card" style="margin-bottom:12px" action="/crm/campaigns/{{ c.id }}/do/save"><input type="hidden" name="tab" value="drafts"><input type="hidden" name="content_id" value="{{ it.id }}">
+<div class="card-h"><h2>{{ 'Pitch' if (it.data or {}).get('step',1) == 1 else 'Follow-up ' ~ ((it.data or {}).get('step') - 1) }}</h2><span class="cell-sub" style="margin-left:8px">to {{ contacts.get(it.contact_id, '') }}</span></div>
+<div class="card-b stack" style="gap:8px"><input class="input" name="title" value="{{ it.title }}"><textarea class="input" name="body" rows="8" style="height:auto;padding:10px;line-height:1.5">{{ it.body }}</textarea>
+<div class="row" style="gap:8px"><button class="btn primary" formaction="/crm/campaigns/{{ c.id }}/do/approve">Approve &amp; send</button><button class="btn">Save</button><button class="btn ghost danger" formaction="/crm/campaigns/{{ c.id }}/do/reject">Reject</button></div></div></form>
+{% else %}<div class="card"><div class="empty"><h3>No drafts waiting</h3>{% if n_to_draft %}Click “Draft {{ n_to_draft }} pitches” to write personalised pitches.{% else %}Everyone has been drafted or pitched.{% endif %}</div></div>{% endfor %}
+
+{% elif tab == 'settings' %}
+<form method="post" action="/crm/campaigns/{{ c.id }}/do/settings" class="card" style="max-width:640px"><input type="hidden" name="tab" value="settings"><div class="card-b form-grid">
+<label class="field full">Name<input class="input" name="name" value="{{ c.name }}"></label>
+<label class="field">Follow-ups<select class="input" name="followups">{% for n in range(4) %}<option {{ 'selected' if (c.settings or {}).get('followups')==n }}>{{ n }}</option>{% endfor %}</select></label>
+<label class="field">Days between<input class="input" name="followup_days" value="{{ (c.settings or {}).get('followup_days', 4) }}"></label>
+<label class="field full"><span><input type="checkbox" name="auto_approve" {{ 'checked' if (c.settings or {}).get('auto_approve') }}> Send pitches without my review</span></label>
+<div class="field"><button class="btn primary">Save</button></div></div></form>
+{% endif %}
+{% endif %}
+{% endblock %}

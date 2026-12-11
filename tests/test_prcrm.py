@@ -110,3 +110,98 @@ def test_crm_shell_pages():
         r = c.get(f"/media/j/{jid}?partial=1")
         assert r.status_code == 200 and "<html" not in r.text and "Timeline" in r.text
         assert c.get("/crm/requests").status_code == 200
+
+
+def test_campaign_flow_hooks():
+    from app import prcampaigns
+    from app.models import ContentItem, PRActivity, PRCampaignMember
+    with SessionLocal() as s:
+        p = Project(name="P", domain="p.com")
+        s.add(p)
+        s.flush()
+        prcrm.import_csv(s, CSV)
+        js = s.query(PRJournalist).all()
+        camp = prcampaigns.create(s, p.id, "Launch", None)
+        r = prcampaigns.add_members(s, camp, [j.id for j in js])
+        assert r == {"added": 2, "skipped": 0}
+        m = s.query(PRCampaignMember).filter_by(campaign_id=camp.id).first()
+        it = ContentItem(project_id=p.id, contact_id=m.contact_id, channel="outreach_email", content_type="pitch", title="Hi", body="x",
+                         status="published", data={"pr": True, "campaign_id": camp.id, "step": 1})
+        s.add(it)
+        s.flush()
+        from app.models import Contact
+        c = s.get(Contact, m.contact_id)
+        prcampaigns.on_sent(s, it, c)
+        assert m.stage == "pitched" and m.sent_at is not None
+        prcampaigns.on_event(s, it, c, "reply", "Out until Monday", "out_of_office")
+        assert m.stage == "pitched", "auto-replies are not replies"
+        prcampaigns.on_event(s, it, c, "reply", "Sounds great, send data", "interested")
+        assert m.stage == "interested"
+        st = prcampaigns.stats(s, [camp.id])[camp.id]
+        assert st["sent"] == 1 and st["reply_rate"] == 100 and st["total"] == 2
+        kinds = [a.kind for a in s.query(PRActivity).filter_by(journalist_id=m.journalist_id)]
+        assert "email_out" in kinds and "reply" in kinds
+        prcampaigns.on_event(s, it, c, "unsubscribe")
+        assert s.get(PRJournalist, m.journalist_id).do_not_contact
+
+
+def test_campaign_screens():
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+    from app.models import Job, PRCampaignMember
+    with TestClient(app) as c:
+        c.post("/login", data={"email": "admin@test.com", "password": "pw"})
+        c.post("/media/import", data={"text": CSV, "step": "run", "map_0": "name", "map_1": "email", "map_2": "outlet", "map_3": "outlet_domain", "map_4": "beats"})
+        with SessionLocal() as s:
+            p = Project(name="Cleanload", domain="cleanload.app")
+            s.add(p)
+            s.commit()
+            pid = p.id
+        r = c.post("/crm/campaigns/new", data={"project_id": pid, "name": "Privacy study", "story_title": "74% load trackers early",
+                                               "story_facts": "242 stores audited", "source": "filter", "f_beat": "shopify", "score": "1",
+                                               "followups": "2", "followup_days": "4"}, follow_redirects=False)
+        assert r.status_code == 303
+        loc = r.headers["location"]
+        cid = int(loc.split("/")[3].split("?")[0])
+        board = c.get(loc)
+        assert board.status_code == 200 and "Bob Ray" in board.text and "Draft 1 pitches" in board.text
+        with SessionLocal() as s:
+            m = s.query(PRCampaignMember).filter_by(campaign_id=cid).one()
+            assert s.query(Job).filter_by(type="pr_score").count() == 1
+            mid = m.id
+        r = c.post(f"/crm/campaigns/{cid}/do/draft", data={}, follow_redirects=False)
+        assert r.status_code == 303
+        with SessionLocal() as s:
+            job = s.query(Job).filter_by(type="pr_pitch").one()
+            assert job.payload["campaign_id"] == cid
+        assert c.post(f"/crm/campaigns/{cid}/do/stage", data={"member_id": mid, "stage": "interested"}).json() == {"ok": True}
+        for tab in ("table", "drafts", "settings"):
+            assert c.get(f"/crm/campaigns/{cid}?tab={tab}").status_code == 200
+        assert "Privacy study" in c.get("/crm/campaigns").text
+        assert c.get("/crm/campaigns/new").status_code == 200
+
+
+def test_campaign_followups_respect_settings():
+    from datetime import datetime, timedelta, timezone
+
+    from app import outreach, prcampaigns
+    from app.models import ContentItem, PRCampaignMember
+    with SessionLocal() as s:
+        p = Project(name="P", domain="p.com")
+        s.add(p)
+        s.flush()
+        prcrm.import_csv(s, CSV)
+        camp = prcampaigns.create(s, p.id, "C", None, {"followups": 1, "followup_days": 3})
+        prcampaigns.add_members(s, camp, [j.id for j in s.query(PRJournalist)])
+        m = s.query(PRCampaignMember).first()
+        from app.models import Contact
+        s.get(Contact, m.contact_id).status = "contacted"
+        old = datetime.now(timezone.utc) - timedelta(days=4)
+        it = ContentItem(project_id=p.id, contact_id=m.contact_id, channel="outreach_email", content_type="pitch", title="t", body="b",
+                         status="published", data={"pr": True, "campaign_id": camp.id, "step": 1}, updated_at=old)
+        s.add(it)
+        s.flush()
+        assert outreach.due_followups(s, p) == [it]
+        camp.status = "paused"
+        assert outreach.due_followups(s, p) == []
