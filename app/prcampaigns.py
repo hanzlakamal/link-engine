@@ -151,7 +151,8 @@ def on_sent(s: Session, item: ContentItem, contact) -> None:
         return
     j.last_contacted = prcrm.now()
     step = (item.data or {}).get("step", 1)
-    prcrm.log(s, j.id, "email_out", f"{'Pitch' if step == 1 else f'Follow-up {step - 1}'}: {item.title}", item.project_id,
+    what = "Reply" if item.content_type == "reply" else "Pitch" if step == 1 else f"Follow-up {step - 1}"
+    prcrm.log(s, j.id, "email_out", f"{what}: {item.title}", item.project_id, snippet=item.body[:1000],
               content_id=item.id, campaign_id=(item.data or {}).get("campaign_id"))
     m = _member_for(s, item, contact)
     if m:
@@ -162,7 +163,7 @@ def on_sent(s: Session, item: ContentItem, contact) -> None:
         prcrm.set_stage(s, item.project_id, j.id, "pitched")
 
 
-def on_event(s: Session, item: ContentItem, contact, kind: str, summary: str = "", label: str = "") -> None:
+def on_event(s: Session, item: ContentItem, contact, kind: str, summary: str = "", label: str = "", **extra) -> None:
     """kind: reply | bounce | unsubscribe | open."""
     if not (item.data or {}).get("pr") and item.content_type not in ("pitch", "follow-up"):
         return
@@ -174,7 +175,8 @@ def on_event(s: Session, item: ContentItem, contact, kind: str, summary: str = "
         prcrm.log(s, j.id, "note", "Auto-reply: " + (summary or "out of office"), item.project_id)
         return
     if kind == "reply":
-        prcrm.log(s, j.id, "reply", summary or "Replied", item.project_id, label=label, campaign_id=(item.data or {}).get("campaign_id"))
+        prcrm.log(s, j.id, "reply", summary or "Replied", item.project_id, label=label, campaign_id=(item.data or {}).get("campaign_id"),
+                  contact_id=contact.id, content_id=item.id, handled=False, **extra)
         stage = "interested" if label in ("interested", "positive", "link_placed") else "declined" if label in ("not_interested", "negative") else "replied"
     elif kind == "open":
         stage = "opened"

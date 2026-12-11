@@ -226,7 +226,8 @@ def apply_engine_events(s: Session) -> dict:
                 subject = data.get("subject") or ""
                 res = ai.classify_reply(project.name, project.domain, subject, data.get("snippet") or "", sender)
                 c.data = {**(c.data or {}), "last_reply": res.get("summary", ""), "label": res.get("label", "")}
-                prcampaigns.on_event(s, it, c, "reply", res.get("summary", ""), res.get("label", ""))
+                prcampaigns.on_event(s, it, c, "reply", res.get("summary", ""), res.get("label", ""),
+                                     snippet=(data.get("snippet") or "")[:1000], subject=subject)
                 if res.get("label") == "link_placed" and c.opportunity_id:
                     s.get(Opportunity, c.opportunity_id).status = "done"
                 if res.get("draft_reply"):

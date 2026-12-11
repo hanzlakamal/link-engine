@@ -205,3 +205,46 @@ def test_campaign_followups_respect_settings():
         assert outreach.due_followups(s, p) == [it]
         camp.status = "paused"
         assert outreach.due_followups(s, p) == []
+
+
+def test_inbox_flow():
+    from fastapi.testclient import TestClient
+
+    from app import prcampaigns
+    from app.main import app
+    from app.models import Contact, ContentItem, Job, PRActivity, PRCampaignMember
+    with TestClient(app) as c:
+        c.post("/login", data={"email": "admin@test.com", "password": "pw"})
+        with SessionLocal() as s:
+            p = Project(name="P", domain="p.com")
+            s.add(p)
+            s.flush()
+            prcrm.import_csv(s, CSV)
+            camp = prcampaigns.create(s, p.id, "C", None)
+            prcampaigns.add_members(s, camp, [j.id for j in s.query(PRJournalist)])
+            m = s.query(PRCampaignMember).first()
+            ct = s.get(Contact, m.contact_id)
+            it = ContentItem(project_id=p.id, contact_id=ct.id, channel="outreach_email", content_type="pitch", title="Data on trackers",
+                             body="Hi", status="published", data={"pr": True, "campaign_id": camp.id, "step": 1})
+            s.add(it)
+            s.flush()
+            prcampaigns.on_sent(s, it, ct)
+            prcampaigns.on_event(s, it, ct, "reply", "Wants the data", "interested", snippet="Can you send the full dataset?", subject="Re: Data on trackers")
+            s.commit()
+            aid = s.query(PRActivity).filter_by(kind="reply").one().id
+            mid = m.id
+        r = c.get("/crm/inbox")
+        assert "Can you send the full dataset?" in r.text and "Needs reply" in r.text
+        r = c.post(f"/crm/inbox/{aid}/suggest", follow_redirects=False)  # no AI key in tests: fails gracefully
+        assert r.status_code == 303 and "AI%20suggestion%20failed" in r.headers["location"].replace(" ", "%20")
+        r = c.post(f"/crm/inbox/{aid}/send", data={"subject": "Re: Data", "body": "Here it is: link"}, follow_redirects=False)
+        assert r.status_code == 303
+        with SessionLocal() as s:
+            rep = s.query(ContentItem).filter_by(content_type="reply").one()
+            assert rep.status == "approved" and rep.data["followed_up"] and rep.data["campaign_id"]
+            assert s.query(Job).filter_by(type="publish_content").count() == 1
+            assert s.get(PRActivity, aid).data["handled"]
+        assert "Inbox zero" in c.get("/crm/inbox").text
+        c.post(f"/crm/inbox/{aid}/stage", data={"stage": "covered"})
+        with SessionLocal() as s:
+            assert s.get(PRCampaignMember, mid).stage == "covered"

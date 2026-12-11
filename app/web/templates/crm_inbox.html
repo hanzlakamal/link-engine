@@ -1,0 +1,33 @@
+{% extends "crm_base.html" %}{% from "_ic.html" import ic %}{% block title %}Inbox{% endblock %}{% block heading %}Inbox{% endblock %}
+{% block body %}
+<style>.ib{display:grid;grid-template-columns:360px minmax(0,1fr);gap:16px;align-items:start}.ib-list{max-height:calc(100vh - 170px);overflow-y:auto}
+.ib-row{display:block;padding:12px 14px;border-bottom:1px solid var(--line-2);color:inherit}.ib-row:hover{background:var(--hover)}.ib-row.on{background:var(--accent-soft)}
+.ib-row .sn{font-size:12.5px;color:var(--muted);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;margin-top:3px}
+.msg-us,.msg-them{border:1px solid var(--line-2);border-radius:10px;padding:10px 12px;white-space:pre-wrap;font-size:13.5px;line-height:1.5}.msg-us{background:var(--panel-2);margin-left:40px}.msg-them{background:var(--panel);margin-right:40px;border-color:var(--accent)}</style>
+<div class="chips">{% for v,l in [('open','Needs reply'),('done','Done'),('all','All')] %}<a class="chip {{ 'on' if status==v }}" href="/crm/inbox?status={{ v }}">{{ l }}{% if v=='open' %} <span class="n">{{ shell.counts.inbox }}</span>{% endif %}</a>{% endfor %}</div>
+{% if not rows %}<div class="card"><div class="empty"><h3>{{ 'Inbox zero' if status=='open' else 'Nothing here' }}</h3>Journalist replies to your pitches land here automatically, matched to the person and campaign. Auto-replies and out-of-office messages are filtered out.</div></div>
+{% else %}
+<div class="ib"><div class="card ib-list">{% for a in rows %}{% set j = js.get(a.journalist_id) %}{% set d = a.data or {} %}
+<a class="ib-row {{ 'on' if cur and cur.id == a.id }}" href="/crm/inbox?status={{ status }}&open={{ a.id }}"><div class="row" style="gap:6px"><b class="grow ellipsis">{{ j.name if j else '?' }}</b><span class="cell-sub">{{ a.created_at.strftime('%d %b') }}</span></div>
+<div class="cell-sub ellipsis">{{ j.outlet.name if j and j.outlet else '' }}{% if a.project_id %} · {{ names.get(a.project_id) }}{% endif %}</div>
+{% if d.get('label') %}<span class="pill {{ 'ok' if d.label in ('interested','link_placed') else 'bad' if d.label=='not_interested' else 'info' }}" style="margin-top:4px">{{ d.label|replace('_',' ') }}</span>{% endif %}
+<div class="sn">{{ d.get('snippet') or a.summary }}</div></a>{% endfor %}</div>
+{% if ctx %}{% set a = ctx.a %}{% set j = ctx.j %}{% set d = a.data or {} %}
+<div class="card"><div class="card-h"><div class="avatar">{{ (j.name or '?')[:2]|upper }}</div><div class="grow"><h2 style="cursor:pointer" onclick="openPerson({{ j.id }})">{{ j.name }}</h2>
+<div class="cell-sub">{{ j.email }}{% if j.outlet %} · {{ j.outlet.name }}{% if j.outlet.dr is not none %} · DR {{ j.outlet.dr|int }}{% endif %}{% endif %}{% if ctx.camp %} · <a href="/crm/campaigns/{{ ctx.camp.id }}">{{ ctx.camp.name }}</a>{% endif %}</div></div>
+<form method="post" action="/crm/inbox/{{ a.id }}/{{ 'undone' if d.get('handled') else 'done' }}" class="inline"><input type="hidden" name="status" value="{{ status }}"><button class="btn sm">{{ ic('check') }}{{ 'Back to inbox' if d.get('handled') else 'Mark done' }}</button></form></div>
+<div class="card-b stack" style="gap:10px">
+{% for h in ctx.history[-6:] %}<div><div class="cell-sub" style="{{ 'text-align:right' if h.kind=='email_out' }}">{{ 'You' if h.kind=='email_out' else j.name }} · {{ h.created_at.strftime('%d %b %H:%M') }}</div>
+<div class="{{ 'msg-us' if h.kind=='email_out' else 'msg-them' }}">{{ (h.data or {}).get('snippet') or h.summary }}</div></div>{% endfor %}
+{% if d.get('summary') or a.summary %}<div class="banner"><b>AI read:</b> {{ a.summary }}</div>{% endif %}
+<form method="post" action="/crm/inbox/{{ a.id }}/send" class="stack" style="gap:8px"><input type="hidden" name="status" value="{{ status }}">
+{% set s = sug or ({'subject': ctx.draft.title, 'body': ctx.draft.body} if ctx.draft else {'subject': 'Re: ' ~ (d.get('subject') or (ctx.sent.title if ctx.sent else ''))|replace('Re: ',''), 'body': ''}) %}
+<input class="input" name="subject" value="{{ s.subject }}"><textarea class="input" name="body" rows="8" style="height:auto;padding:10px;line-height:1.5" placeholder="Write your reply, or let AI draft it">{{ s.body }}</textarea>
+{% if sug and sug.next_stage %}<div class="cell-sub">AI suggests moving them to <b>{{ sug.next_stage }}</b>.</div>{% endif %}
+<div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn primary" onclick="return this.form.body.value.trim()!==''||(alert('Write a reply first'),false)">{{ ic('send') }}Send reply</button>
+<button class="btn" formaction="/crm/inbox/{{ a.id }}/suggest">{{ ic('bolt') }}{{ 'Redo AI draft' if s.body else 'AI draft' }}</button><span style="flex:1"></span></div></form>
+<form method="post" action="/crm/inbox/{{ a.id }}/stage" class="row" style="gap:6px;flex-wrap:wrap"><input type="hidden" name="status" value="{{ status }}"><span class="cell-sub">Move to:</span>
+{% for stg in ['interested','covered','declined'] %}<button class="btn sm {{ 'primary' if sug and sug.next_stage==stg }}" name="stage" value="{{ stg }}">{{ stg|capitalize }}</button>{% endfor %}</form>
+</div></div>{% endif %}</div>
+{% endif %}
+{% endblock %}

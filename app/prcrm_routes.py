@@ -207,6 +207,11 @@ def register(app, *, templates, get_db, me, paginate):
 
 
 # ---------------- app shell, dashboard, requests ----------------
+def prinbox_count(db, pid):
+    from app import prinbox
+    return prinbox.open_count(db, pid)
+
+
 def shell(db: Session, request: Request) -> dict:
     from app.models import Opportunity
     c = request.cookies.get("crm_pid", "")
@@ -216,7 +221,8 @@ def shell(db: Session, request: Request) -> dict:
         rq = rq.where(Opportunity.project_id == pid)
     return {"projects": db.scalars(select(Project).order_by(Project.name)).all(), "pid": pid,
             "counts": {"people": db.scalar(select(func.count(PRJournalist.id)).where(PRJournalist.do_not_contact.is_(False))) or 0,
-                       "outlets": db.scalar(select(func.count(PROutlet.id))) or 0, "requests": db.scalar(rq) or 0}}
+                       "outlets": db.scalar(select(func.count(PROutlet.id))) or 0, "requests": db.scalar(rq) or 0,
+                       "inbox": prinbox_count(db, pid)}}
 
 
 def dashboard_data(db: Session, pid: int | None) -> dict:
@@ -418,3 +424,65 @@ def register_campaigns(app, *, templates, get_db, me, enqueue):
             raise HTTPException(400)
         db.commit()
         return RedirectResponse(f"/crm/campaigns/{cid}?tab={tab}" + (f"&msg={msg}" if msg else ""), status_code=303)
+
+
+# ---------------- unified inbox ----------------
+def register_inbox(app, *, templates, get_db, me, enqueue):
+    from app import prcampaigns, prinbox
+    from app.models import PRCampaignMember
+
+    def act_or_404(db, aid):
+        a = db.get(PRActivity, aid)
+        if not a or a.kind != "reply":
+            raise HTTPException(404)
+        return a
+
+    @app.get("/crm/inbox", response_class=HTMLResponse)
+    def inbox(request: Request, status: str = "open", open: int = 0, db: Session = Depends(get_db)):
+        sh = shell(db, request)
+        rows = prinbox.threads(db, sh["pid"], status)
+        js = {j.id: j for j in db.scalars(select(PRJournalist).where(PRJournalist.id.in_({a.journalist_id for a in rows})))} if rows else {}
+        cur = db.get(PRActivity, open) if open else (rows[0] if rows else None)
+        ctx = prinbox.context(db, cur) if cur and cur.kind == "reply" else None
+        sug = request.query_params.get("sug")
+        return templates.TemplateResponse(request, "crm_inbox.html", {
+            "shell": sh, "rows": rows, "js": js, "cur": cur, "ctx": ctx, "status": status, "stages": PR_STAGES,
+            "names": {p.id: p.name for p in sh["projects"]}, "sug": None if not sug else {"subject": request.query_params.get("sub", ""), "body": sug,
+                                                                                            "next_stage": request.query_params.get("ns", "")}})
+
+    @app.post("/crm/inbox/{aid}/{action}")
+    async def inbox_do(aid: int, action: str, request: Request, db: Session = Depends(get_db)):
+        from urllib.parse import urlencode
+        a, fm, u = act_or_404(db, aid), await request.form(), me(request)
+        status = str(fm.get("status") or "open")
+        base = f"/crm/inbox?status={status}&open={aid}"
+        if action == "suggest":
+            try:
+                out = prinbox.suggest(db, a)
+            except Exception as e:  # noqa: BLE001  AI down / key invalid: say so plainly
+                return RedirectResponse(f"{base}&msg=AI suggestion failed: {str(e)[:120]}", status_code=303)
+            return RedirectResponse(f"{base}&" + urlencode({"sug": out["body"], "sub": out["subject"], "ns": out["next_stage"]}), status_code=303)
+        if action == "send":
+            body = str(fm.get("body") or "").strip()
+            if not body:
+                return RedirectResponse(f"{base}&msg=Write a reply first", status_code=303)
+            it = prinbox.send(db, a, str(fm.get("subject") or ""), body, u.id)
+            enqueue(db, "publish_content", it.project_id, content_id=it.id, user_id=u.id)
+            msg = "Reply queued: it goes out from the same mailbox, in the same thread"
+        elif action == "stage":
+            stage = str(fm.get("stage") or "")
+            cid = (a.data or {}).get("campaign_id")
+            m = db.scalar(select(PRCampaignMember).where(PRCampaignMember.campaign_id == cid, PRCampaignMember.journalist_id == a.journalist_id)) if cid else None
+            if m:
+                prcampaigns.set_stage(db, m, stage, u.id)
+            elif a.project_id:
+                prcrm.set_stage(db, a.project_id, a.journalist_id, stage, u.id)
+            msg = f"Moved to {stage.replace('_', ' ')}"
+        elif action in ("done", "undone"):
+            prinbox.set_handled(a, action == "done")
+            msg = "Marked done" if action == "done" else "Back in inbox"
+        else:
+            raise HTTPException(400)
+        db.commit()
+        nxt = "" if action in ("send", "done") else f"&open={aid}"
+        return RedirectResponse(f"/crm/inbox?status={status}{nxt}&msg={msg}", status_code=303)
