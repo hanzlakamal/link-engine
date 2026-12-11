@@ -18,7 +18,12 @@ FILTERS = ("q", "beat", "tag", "country", "dr_min", "dr_max", "email", "list_id"
 
 def register(app, *, templates, get_db, me, paginate):
     def filters(request: Request) -> dict:
-        return {k: request.query_params.get(k, "") for k in FILTERS if request.query_params.get(k)}
+        f = {k: request.query_params.get(k, "") for k in FILTERS if request.query_params.get(k)}
+        if "project" not in f and request.cookies.get("crm_pid", "").isdigit():
+            f["project"] = request.cookies["crm_pid"]
+        return f
+
+    register_shell(app, templates=templates, get_db=get_db)
 
     def pid_of(f: dict) -> int | None:
         return int(f["project"]) if str(f.get("project") or "").isdigit() else None
@@ -35,7 +40,7 @@ def register(app, *, templates, get_db, me, paginate):
         lists = db.scalars(select(PRList).order_by(PRList.name)).all()
         qs = urlencode({k: v for k, v in f.items()})
         return templates.TemplateResponse(request, "media.html", {
-            "view": "people", "rows": rows, "pg": pg, "f": f, "qs": qs, "extra": "&" + qs if qs else "", "rel": rel, "pid": pid,
+            "shell": shell(db, request), "view": "people", "rows": rows, "pg": pg, "f": f, "qs": qs, "extra": "&" + qs if qs else "", "rel": rel, "pid": pid,
             "lists": lists, "counts": prcrm.list_counts(db, lists, pid), "stages": PR_STAGES,
             "projects": db.scalars(select(Project).order_by(Project.name)).all(),
             "total_all": db.scalar(select(func.count(PRJournalist.id))) or 0,
@@ -49,7 +54,7 @@ def register(app, *, templates, get_db, me, paginate):
             stmt = stmt.where(PROutlet.domain.like(f"%{q.lower()}%") | func.lower(PROutlet.name).like(f"%{q.lower()}%"))
         rows, pg = paginate(stmt, page, db)
         people = dict(db.execute(select(PRJournalist.outlet_id, func.count()).where(PRJournalist.outlet_id.in_([o.id for o in rows])).group_by(PRJournalist.outlet_id)).all()) if rows else {}
-        return templates.TemplateResponse(request, "media.html", {"view": "outlets", "rows": rows, "pg": pg, "people": people,
+        return templates.TemplateResponse(request, "media.html", {"shell": shell(db, request), "view": "outlets", "rows": rows, "pg": pg, "people": people,
                                                                   "f": {"q": q}, "extra": f"&q={q}" if q else ""})
 
     @app.post("/media/outlets/{oid}")
@@ -70,7 +75,8 @@ def register(app, *, templates, get_db, me, paginate):
         acts = db.scalars(select(PRActivity).where(PRActivity.journalist_id == jid).order_by(PRActivity.created_at.desc()).limit(200)).all()
         names = {p.id: p.name for p in db.scalars(select(Project))}
         mlists = db.scalars(select(PRList).where(PRList.kind == "static")).all()
-        return templates.TemplateResponse(request, "media.html", {"view": "person", "j": j, "rels": rels, "acts": acts, "names": names,
+        tpl = "_person.html" if request.query_params.get("partial") else "media.html"
+        return templates.TemplateResponse(request, tpl, {"shell": shell(db, request), "partial": bool(request.query_params.get("partial")), "view": "person", "j": j, "rels": rels, "acts": acts, "names": names,
                                                                   "stages": PR_STAGES, "lists": mlists,
                                                                   "projects": db.scalars(select(Project).order_by(Project.name)).all()})
 
@@ -116,7 +122,10 @@ def register(app, *, templates, get_db, me, paginate):
         else:
             raise HTTPException(400)
         db.commit()
-        return RedirectResponse(f"/media/j/{jid}", status_code=303)
+        ref = request.headers.get("referer", "")
+        from urllib.parse import urlparse
+        back = urlparse(ref).path + ("?" + urlparse(ref).query if urlparse(ref).query else "") if ref else ""
+        return RedirectResponse(back if back.startswith(("/media", "/crm")) else f"/media/j/{jid}", status_code=303)
 
     @app.post("/media/bulk")
     async def media_bulk(request: Request, db: Session = Depends(get_db)):
@@ -160,7 +169,7 @@ def register(app, *, templates, get_db, me, paginate):
 
     @app.get("/media/import", response_class=HTMLResponse)
     def import_page(request: Request, db: Session = Depends(get_db)):
-        return templates.TemplateResponse(request, "media.html", {"view": "import", "fields": prcrm.FIELDS, "res": None,
+        return templates.TemplateResponse(request, "media.html", {"shell": shell(db, request), "view": "import", "fields": prcrm.FIELDS, "res": None,
                                                                   "projects": db.scalars(select(Project).order_by(Project.name)).all(),
                                                                   "lists": db.scalars(select(PRList).where(PRList.kind == "static")).all()})
 
@@ -171,7 +180,7 @@ def register(app, *, templates, get_db, me, paginate):
         text = (await up.read()).decode("utf-8", "replace") if getattr(up, "filename", "") else str(fm.get("text") or "")
         heads = next(csv.reader(io.StringIO(text.lstrip("﻿"))), [])
         mapping = {h: str(fm.get(f"map_{i}")) for i, h in enumerate(heads) if fm.get(f"map_{i}")} or None
-        ctx = {"view": "import", "fields": prcrm.FIELDS, "projects": db.scalars(select(Project).order_by(Project.name)).all(),
+        ctx = {"shell": shell(db, request), "view": "import", "fields": prcrm.FIELDS, "projects": db.scalars(select(Project).order_by(Project.name)).all(),
                "lists": db.scalars(select(PRList).where(PRList.kind == "static")).all(), "text": text}
         if fm.get("step") != "run":  # preview: show the guessed column mapping first
             ctx.update(res=None, heads=heads, guess=prcrm.guess_mapping(heads), sample=list(csv.reader(io.StringIO(text.lstrip("﻿"))))[1:4])
@@ -194,3 +203,80 @@ def register(app, *, templates, get_db, me, paginate):
             w.writerow([j.name, j.email, j.email_status, o.name if o else "", o.domain if o else "", o.dr if o else "", j.role,
                         "; ".join(j.beats or []), j.country, j.twitter, j.linkedin, "; ".join(j.tags or []), j.last_contacted or ""])
         return Response(out.getvalue(), media_type="text/csv", headers={"Content-Disposition": "attachment; filename=journalists.csv"})
+
+
+# ---------------- app shell, dashboard, requests ----------------
+def shell(db: Session, request: Request) -> dict:
+    from app.models import Opportunity
+    c = request.cookies.get("crm_pid", "")
+    pid = int(c) if c.isdigit() else None
+    rq = select(func.count(Opportunity.id)).where(Opportunity.kind == "pr_request", Opportunity.status.in_(("new", "approved")))
+    if pid:
+        rq = rq.where(Opportunity.project_id == pid)
+    return {"projects": db.scalars(select(Project).order_by(Project.name)).all(), "pid": pid,
+            "counts": {"people": db.scalar(select(func.count(PRJournalist.id)).where(PRJournalist.do_not_contact.is_(False))) or 0,
+                       "outlets": db.scalar(select(func.count(PROutlet.id))) or 0, "requests": db.scalar(rq) or 0}}
+
+
+def dashboard_data(db: Session, pid: int | None) -> dict:
+    from datetime import timedelta
+
+    from app.models import ContentItem, Opportunity
+    since = prcrm.now() - timedelta(days=56)
+    aq = select(PRActivity.kind, PRActivity.created_at).where(PRActivity.created_at >= since, PRActivity.kind.in_(("email_out", "reply", "coverage")))
+    if pid:
+        aq = aq.where(PRActivity.project_id == pid)
+    acts = db.execute(aq).all()
+    weeks = [{"label": (since + timedelta(days=7 * i)).strftime("%d %b"), "email_out": 0, "reply": 0, "coverage": 0} for i in range(8)]
+    last30 = {"email_out": 0, "reply": 0, "coverage": 0}
+    for kind, at in acts:
+        at = at if at.tzinfo else at.replace(tzinfo=since.tzinfo)
+        weeks[min(7, max(0, (at - since).days // 7))][kind] += 1
+        if at >= prcrm.now() - timedelta(days=30):
+            last30[kind] += 1
+    rq = select(PRRelation.stage, func.count()).group_by(PRRelation.stage)
+    if pid:
+        rq = rq.where(PRRelation.project_id == pid)
+    stages = dict(db.execute(rq).all())
+    rel = select(PRRelation, PRJournalist).join(PRJournalist, PRJournalist.id == PRRelation.journalist_id).where(PRRelation.stage == "replied")
+    if pid:
+        rel = rel.where(PRRelation.project_id == pid)
+    reqs = select(Opportunity).where(Opportunity.kind == "pr_request", Opportunity.status.in_(("new", "approved"))).order_by(Opportunity.created_at.desc()).limit(6)
+    cov = select(PRActivity, PRJournalist).join(PRJournalist, PRJournalist.id == PRActivity.journalist_id).where(PRActivity.kind == "coverage").order_by(PRActivity.created_at.desc()).limit(6)
+    pq = select(func.count(ContentItem.id)).where(ContentItem.content_type == "pitch", ContentItem.status == "pending_approval")
+    if pid:
+        reqs, cov, pq = reqs.where(Opportunity.project_id == pid), cov.where(PRActivity.project_id == pid), pq.where(ContentItem.project_id == pid)
+    sent = last30["email_out"]
+    return {"k": {"sent": sent, "replies": last30["reply"], "rate": round(100 * last30["reply"] / sent) if sent else 0, "coverage": last30["coverage"],
+                  "pipeline": sum(stages.values())},
+            "weeks": weeks, "wmax": max([max(w["email_out"], w["reply"], w["coverage"]) for w in weeks] + [1]),
+            "stages_n": stages, "smax": max(list(stages.values()) + [1]), "to_answer": db.execute(rel.limit(8)).all(),
+            "reqs": db.scalars(reqs).all(), "coverage": db.execute(cov).all(), "pitches_waiting": db.scalar(pq) or 0}
+
+
+def register_shell(app, *, templates, get_db):
+    @app.get("/crm/project")
+    def crm_project(pid: str = "", back: str = "/crm"):
+        r = RedirectResponse(back if back.startswith(("/crm", "/media")) else "/crm", status_code=303)
+        if pid.isdigit():
+            r.set_cookie("crm_pid", pid, max_age=365 * 86400, samesite="lax")
+        else:
+            r.delete_cookie("crm_pid")
+        return r
+
+    @app.get("/crm", response_class=HTMLResponse)
+    def crm_dashboard(request: Request, db: Session = Depends(get_db)):
+        sh = shell(db, request)
+        return templates.TemplateResponse(request, "crm_dashboard.html", {"shell": sh, "stages": PR_STAGES, **dashboard_data(db, sh["pid"])})
+
+    @app.get("/crm/requests", response_class=HTMLResponse)
+    def crm_requests(request: Request, status: str = "open", db: Session = Depends(get_db)):
+        from app.models import Opportunity
+        sh = shell(db, request)
+        q = select(Opportunity).where(Opportunity.kind == "pr_request")
+        q = q.where(Opportunity.status.in_(("new", "approved"))) if status == "open" else q.where(Opportunity.status.notin_(("new", "approved")))
+        if sh["pid"]:
+            q = q.where(Opportunity.project_id == sh["pid"])
+        rows = db.scalars(q.order_by(Opportunity.created_at.desc()).limit(300)).all()
+        names = {p.id: p.name for p in sh["projects"]}
+        return templates.TemplateResponse(request, "crm_requests.html", {"shell": sh, "rows": rows, "names": names, "status": status})

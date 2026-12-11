@@ -33,7 +33,7 @@ input,select,textarea{background:var(--bg);color:var(--ink);border:1px solid var
 <body>
 <header><a class="brand" href="/">{{ app_name() }}</a>{% block crumbs %}{% endblock %}<span style="flex:1"></span>{% set cu = request.state.user if request.state is defined and request.state.user is defined else none %}
 {% if cu %}<a href="/account"><small>{{ cu.name or cu.email }} · {{ cu.role }}</small></a>
-<a href="/media">Media database</a> {% if cu.role == 'admin' %}<a href="/team">Team</a> <a href="/settings">Global settings</a>{% endif %}
+<a href="/crm">PR CRM</a> {% if cu.role == 'admin' %}<a href="/team">Team</a> <a href="/settings">Global settings</a>{% endif %}
 <a href="/logout" class="muted">Log out</a>{% endif %}</header>
 <main>
 {% if p is defined and p %}

@@ -52,6 +52,8 @@ async def lifespan(_app):
 
 app = FastAPI(title="Link Engine", lifespan=lifespan)
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "web" / "templates"))
+from fastapi.staticfiles import StaticFiles  # noqa: E402
+app.mount("/static", StaticFiles(directory=str(Path(__file__).parent / "web" / "static")), name="static")
 templates.env.filters["tojson_pretty"] = lambda v: json.dumps(v, indent=2, default=str)
 COOKIE = "le_auth"
 

@@ -1,0 +1,10 @@
+{% extends "crm_base.html" %}{% from "_ic.html" import ic %}{% block title %}Requests{% endblock %}{% block heading %}Journalist requests{% endblock %}
+{% block body %}
+<div class="chips"><a class="chip {{ 'on' if status=='open' }}" href="/crm/requests">Open</a><a class="chip {{ 'on' if status!='open' }}" href="/crm/requests?status=done">Answered / skipped</a></div>
+<div class="banner" style="margin-bottom:12px">Requests from HARO, JournoLink, Qwoted, Featured, SourceBottle and Source of Sources are read from the project's connected inbox. AI drafting, deadline sorting and send-from-here are the next build step.</div>
+<div class="table-wrap"><table class="t"><thead><tr><th>Request</th><th>Outlet</th><th>Deadline</th><th>How to respond</th><th>Project</th><th>Source</th></tr></thead><tbody>
+{% for o in rows %}{% set d = o.data or {} %}<tr><td style="white-space:normal;max-width:420px"><div class="cell-main">{{ o.title }}</div><div class="cell-sub">{{ o.reason }}</div></td>
+<td>{{ d.get('outlet') or o.domain }}</td><td>{{ d.get('deadline') or '' }}</td><td class="cell-sub" style="white-space:normal;max-width:240px">{{ d.get('how_to_respond') or '' }}</td><td>{{ names.get(o.project_id) }}</td><td class="cell-sub">{{ d.get('source') }}</td></tr>
+{% else %}<tr><td colspan="6"><div class="empty"><h3>No requests yet</h3>Sign up to the request services with one inbox and connect it (project › Accounts › imap_inbox).</div></td></tr>{% endfor %}
+</tbody></table></div>
+{% endblock %}

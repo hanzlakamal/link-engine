@@ -1,0 +1,40 @@
+{% from "_ic.html" import ic %}<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}PR CRM{% endblock %} · Buzz Scouts PR</title>
+<link rel="stylesheet" href="/static/crm.css">
+<script>document.documentElement.dataset.theme = localStorage.getItem('ap-theme') || 'light';</script>
+<style>.content form.inline{display:inline}.tbl td,.tbl th{vertical-align:top}.soon{margin-left:auto;font-size:10.5px;color:var(--muted);border:1px solid var(--line);border-radius:99px;padding:0 6px}
+.nav a.dis{opacity:.55;pointer-events:none}.projsw{margin:4px 12px 10px;width:calc(100% - 24px)}</style>
+</head><body>{% set cu = request.state.user %}{% set sh = shell or {} %}
+<div class="shell"><aside class="side">
+<div class="brand"><div class="logo">PR</div><div>PR CRM<small>Media relations</small></div></div>
+<form method="get" action="/crm/project"><select class="input projsw" name="pid" onchange="this.form.submit()"><option value="">All projects</option>
+{% for p in sh.projects or [] %}<option value="{{ p.id }}" {{ 'selected' if sh.pid == p.id }}>{{ p.name }}</option>{% endfor %}</select><input type="hidden" name="back" value="{{ request.url.path }}"></form>
+{% set path = request.url.path %}{% set c = sh.counts or {} %}
+<nav class="nav">
+<div class="nav-label">Work</div>
+<a href="/crm" class="{{ 'on' if path == '/crm' }}">{{ ic('home') }}<span>Dashboard</span></a>
+<a href="/crm/campaigns" class="dis">{{ ic('target') }}<span>Campaigns</span><span class="soon">next</span></a>
+<a href="/crm/inbox" class="dis">{{ ic('inbox') }}<span>Inbox</span><span class="soon">next</span></a>
+<a href="/crm/requests" class="{{ 'on' if path.startswith('/crm/requests') }}">{{ ic('bolt') }}<span>Requests</span>{% if c.requests %}<span class="count hot">{{ c.requests }}</span>{% endif %}</a>
+<div class="nav-label">Database</div>
+<a href="/media" class="{{ 'on' if path == '/media' or path.startswith('/media/j') }}">{{ ic('users') }}<span>Prospects</span>{% if c.people %}<span class="count">{{ c.people }}</span>{% endif %}</a>
+<a href="/media/outlets" class="{{ 'on' if path.startswith('/media/outlets') }}">{{ ic('news') }}<span>Outlets</span>{% if c.outlets %}<span class="count">{{ c.outlets }}</span>{% endif %}</a>
+<a href="/media/import" class="{{ 'on' if path.startswith('/media/import') }}">{{ ic('down') }}<span>Import</span></a>
+<div class="nav-label">Insight</div>
+<a href="/crm/reports" class="dis">{{ ic('chart') }}<span>Reports</span><span class="soon">soon</span></a>
+<a href="/">{{ ic('ext') }}<span>Back to platform</span></a>
+</nav>
+<div class="side-foot"><div class="me"><div class="avatar">{{ (cu.name or cu.email or '?')[:2]|upper }}</div><div class="grow ellipsis">{{ cu.email }}</div>
+<button class="icon-btn" title="Light / dark" onclick="const t=document.documentElement.dataset.theme==='dark'?'light':'dark';document.documentElement.dataset.theme=t;localStorage.setItem('ap-theme',t)">{{ ic('moon') }}</button>
+<a class="icon-btn" href="/logout" title="Sign out">{{ ic('x') }}</a></div></div></aside>
+<div class="main"><header class="top"><h1>{% block heading %}PR CRM{% endblock %}</h1>
+<form class="search" method="get" action="/media"><span class="search-ico">{{ ic('search') }}</span><input name="q" placeholder="Search journalists, outlets, emails…" value="{{ request.query_params.get('q','') if path == '/media' }}"></form>
+<div class="top-actions">{% block actions %}{% endblock %}</div></header>
+{% if request.query_params.get('msg') %}<div class="banner" style="margin:12px 24px 0">{{ request.query_params.get('msg') }}</div>{% endif %}
+<main class="content">{% block body %}{% endblock %}</main></div></div>
+<div class="drawer-wrap" id="drawerWrap" hidden><div class="drawer-bg" onclick="closeDrawer()"></div><section class="drawer" id="drawer"></section></div>
+<script>function closeDrawer(){document.getElementById('drawerWrap').hidden=true}
+async function openPerson(id){const w=document.getElementById('drawerWrap'),d=document.getElementById('drawer');d.innerHTML='<div class="drawer-b"><div class="skeleton"></div></div>';w.hidden=false;
+ d.innerHTML=await (await fetch('/media/j/'+id+'?partial=1')).text();}
+document.addEventListener('keydown',e=>{if(e.key==='Escape')closeDrawer()});</script>
+</body></html>

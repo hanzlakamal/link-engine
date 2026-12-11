@@ -1,0 +1,38 @@
+{% from "_ic.html" import ic %}{% set o = j.outlet %}{% set back = '/media/j/' ~ j.id %}
+<div class="drawer-h"><div class="top-row"><div class="avatar" style="width:40px;height:40px">{{ (j.name or '?')[:2]|upper }}</div>
+<div class="grow"><h2>{{ j.name or j.email }} {% if j.do_not_contact %}<span class="pill bad">do not contact</span>{% endif %}</h2>
+<div class="cell-sub">{{ j.role }}{% if o %} · <a href="https://{{ o.domain }}" target="_blank" rel="noopener">{{ o.name }}</a>{% if o.dr is not none %} · DR {{ o.dr|int }}{% endif %}{% endif %}</div></div>
+{% if partial %}<a class="btn sm" href="/media/j/{{ j.id }}">Open page</a><button class="icon-btn" onclick="closeDrawer()">{{ ic('x') }}</button>{% endif %}</div>
+<div class="row" style="gap:6px;margin:10px 0 12px;flex-wrap:wrap">{% for b in j.beats %}<span class="pill plain">{{ b }}</span>{% endfor %}{% for t in j.tags %}<span class="pill accent">{{ t }}</span>{% endfor %}</div></div>
+<div class="drawer-b stack" style="gap:18px">
+<div class="props">
+<div>Main email</div><div>{{ j.email or '—' }} {% if j.email %}<span class="pill {{ 'ok' if j.email_status=='valid' else 'bad' if j.email_status=='invalid' else 'warn' }}">{{ j.email_status }}</span>{% endif %}</div>
+{% for e in j.emails if e.email != j.email %}<div>Other email</div><div>{{ e.email }} <form method="post" action="/media/j/{{ j.id }}" class="inline"><input type="hidden" name="act" value="primary"><input type="hidden" name="email" value="{{ e.email }}"><button class="btn sm ghost">Make main</button></form></div>{% endfor %}
+<div>Country</div><div>{{ j.country or '—' }}</div>
+<div>Links</div><div class="row" style="gap:6px">{% if j.twitter %}<a class="btn sm" href="https://x.com/{{ j.twitter|replace('@','') }}" target="_blank" rel="noopener">X</a>{% endif %}{% if j.linkedin %}<a class="btn sm" href="{{ j.linkedin }}" target="_blank" rel="noopener">LinkedIn</a>{% endif %}{% if j.website %}<a class="btn sm" href="{{ j.website }}" target="_blank" rel="noopener">Website</a>{% endif %}{% if not (j.twitter or j.linkedin or j.website) %}—{% endif %}</div>
+<div>Last contacted</div><div>{{ j.last_contacted.strftime('%d %b %Y') if j.last_contacted else 'never' }}</div>
+</div>
+<div><div class="nav-label" style="padding:0 0 6px">Projects</div>
+{% for r,p in rels %}<form method="post" action="/media/j/{{ j.id }}" class="row" style="margin-bottom:6px"><input type="hidden" name="act" value="stage"><input type="hidden" name="project_id" value="{{ p.id }}">
+<b class="grow">{{ p.name }}</b>{% if r.score is not none %}<span class="pill info" title="{{ r.score_reason }}">fit {{ r.score|int }}</span>{% endif %}
+<select class="input" name="stage" style="width:auto" onchange="this.form.submit()">{% for s in stages %}<option value="{{ s }}" {{ 'selected' if r.stage==s }}>{{ s|replace('_',' ')|capitalize }}</option>{% endfor %}</select></form>
+{% else %}<div class="cell-sub">Not in any project yet.</div>{% endfor %}
+<form method="post" action="/media/j/{{ j.id }}" class="row" style="margin-top:6px"><input type="hidden" name="act" value="add_project"><select class="input" name="project_id">{% for p in projects %}<option value="{{ p.id }}">{{ p.name }}</option>{% endfor %}</select><button class="btn sm">Add to project</button></form>
+{% if lists %}<form method="post" action="/media/j/{{ j.id }}" class="row" style="margin-top:6px"><input type="hidden" name="act" value="list"><select class="input" name="list_id">{% for l in lists %}<option value="{{ l.id }}">{{ l.name }}</option>{% endfor %}</select><button class="btn sm">Add to list</button></form>{% endif %}</div>
+<div><div class="nav-label" style="padding:0 0 6px">Recent articles</div>{% for a in j.articles[:6] %}<div class="ellipsis" style="padding:3px 0"><a href="{{ a.url }}" target="_blank" rel="noopener">{{ a.title or a.url }}</a> <span class="cell-sub">{{ a.date }}</span></div>{% else %}<div class="cell-sub">None saved yet.</div>{% endfor %}</div>
+<div><div class="nav-label" style="padding:0 0 6px">Timeline</div>
+<form method="post" action="/media/j/{{ j.id }}" class="stack" style="gap:6px;margin-bottom:14px"><textarea class="input" name="text" rows="2" placeholder="Add a note, or describe coverage" required style="height:auto;padding:8px"></textarea>
+<div class="row" style="gap:6px"><select class="input" name="project_id" style="width:auto"><option value="">No project</option>{% for p in projects %}<option value="{{ p.id }}">{{ p.name }}</option>{% endfor %}</select>
+<input class="input grow" name="url" placeholder="Coverage URL"><button class="btn sm" name="act" value="note">Note</button><button class="btn sm primary" name="act" value="coverage">Log coverage</button></div></form>
+<div class="timeline">{% for a in acts %}{% set icn = {'email_out':'send','reply':'reply','note':'note','coverage':'check','stage':'board','import':'down'}.get(a.kind,'pulse') %}
+<div class="tl"><div class="tl-ico {{ 'ok' if a.kind in ('coverage','reply') }}">{{ ic(icn) }}</div><div><div class="tl-h"><b>{{ a.kind|replace('_',' ')|capitalize }}</b>{% if a.project_id %}<span class="pill plain">{{ names.get(a.project_id) }}</span>{% endif %}<span class="cell-sub">{{ a.created_at.strftime('%d %b %Y %H:%M') }}</span></div>
+{% if a.summary %}<div class="tl-body" style="white-space:pre-wrap">{{ a.summary }}{% if a.url %} <a href="{{ a.url }}" target="_blank" rel="noopener">link</a>{% endif %}</div>{% endif %}</div></div>
+{% else %}<div class="cell-sub">Nothing yet.</div>{% endfor %}</div></div>
+<details><summary class="btn sm">Edit details</summary><form method="post" action="/media/j/{{ j.id }}" class="form-grid" style="margin-top:10px"><input type="hidden" name="act" value="edit">
+{% for k,l in [('name','Name'),('role','Role'),('country','Country'),('twitter','X handle'),('linkedin','LinkedIn URL'),('website','Website')] %}<label class="field">{{ l }}<input class="input" name="{{ k }}" value="{{ j[k] }}"></label>{% endfor %}
+<label class="field">Beats<input class="input" name="beats" value="{{ (j.beats or [])|join(', ') }}"></label><label class="field">Tags<input class="input" name="tags" value="{{ (j.tags or [])|join(', ') }}"></label>
+<label class="field">Outlet name<input class="input" name="outlet" value="{{ o.name if o else '' }}"></label><label class="field">Outlet domain<input class="input" name="outlet_domain" value="{{ o.domain if o else '' }}"></label>
+<label class="field">Add email<input class="input" form="addEm{{ j.id }}" name="email" type="email"></label><div class="field"><button class="btn primary">Save</button> <button class="btn" form="addEm{{ j.id }}">Add email</button></div></form>
+<form id="addEm{{ j.id }}" method="post" action="/media/j/{{ j.id }}"><input type="hidden" name="act" value="email"></form></details>
+<form method="post" action="/media/j/{{ j.id }}"><input type="hidden" name="act" value="{{ 'undnc' if j.do_not_contact else 'dnc' }}"><button class="btn sm {{ '' if j.do_not_contact else 'danger' }}">{{ 'Allow contact again' if j.do_not_contact else 'Mark do not contact' }}</button></form>
+</div>

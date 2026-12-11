@@ -1,0 +1,30 @@
+{% extends "crm_base.html" %}{% from "_ic.html" import ic %}{% block title %}Dashboard{% endblock %}{% block heading %}Dashboard{% endblock %}
+{% block actions %}<a class="btn" href="/media/import">{{ ic('down') }}Import</a><a class="btn primary" href="/media">{{ ic('users') }}Prospects</a>{% endblock %}
+{% block body %}
+<div class="grid g-4" style="margin-bottom:16px">
+{% for label, val, sub in [('Pitches sent', k.sent, 'last 30 days'), ('Replies', k.replies, k.rate ~ '% reply rate'), ('Coverage won', k.coverage, 'last 30 days'), ('In pipeline', k.pipeline, 'journalists in projects')] %}
+<div class="card kpi"><div class="label">{{ label }}</div><div class="value">{{ val }}</div><div class="sub">{{ sub }}</div></div>{% endfor %}</div>
+<div class="grid g-main" style="margin-bottom:16px">
+<div class="card"><div class="card-h"><h2>Activity, last 8 weeks</h2><div class="legend" style="margin-left:auto;display:flex;gap:12px;font-size:12px">
+<span><i style="display:inline-block;width:9px;height:9px;border-radius:2px;background:var(--accent)"></i> Sent</span><span><i style="display:inline-block;width:9px;height:9px;border-radius:2px;background:var(--info)"></i> Replies</span><span><i style="display:inline-block;width:9px;height:9px;border-radius:2px;background:var(--ok)"></i> Coverage</span></div></div>
+<div class="card-b"><svg viewBox="0 0 640 190" style="width:100%;height:auto" role="img" aria-label="Weekly pitches, replies and coverage">
+{% for w in weeks %}{% set x = 20 + loop.index0 * 78 %}
+{% for key, col, dx in [('email_out','var(--accent)',0),('reply','var(--info)',20),('coverage','var(--ok)',40)] %}{% set h = (w[key] / wmax * 140)|round %}
+<rect x="{{ x + dx }}" y="{{ 160 - h }}" width="16" height="{{ h if h > 0 else 1 }}" rx="3" fill="{{ col }}"><title>{{ w.label }}: {{ w[key] }}</title></rect>{% endfor %}
+<text x="{{ x + 28 }}" y="180" text-anchor="middle" font-size="11" fill="var(--muted)">{{ w.label }}</text>{% endfor %}
+<line x1="10" x2="630" y1="160.5" y2="160.5" stroke="var(--line)"/></svg></div></div>
+<div class="card"><div class="card-h"><h2>Pipeline</h2></div><div class="card-b funnel">
+{% for s in stages %}<a class="f-row" href="/media?stage={{ s }}{% if shell.pid %}&project={{ shell.pid }}{% endif %}" style="color:inherit"><span>{{ s|replace('_',' ')|capitalize }}</span><span class="f-bar"><i style="width:{{ (100 * stages_n.get(s, 0) / smax)|round if stages_n is defined else 0 }}%"></i></span><span class="num r">{{ stages_n.get(s, 0) if stages_n is defined else 0 }}</span></a>{% endfor %}
+{% if not shell.pid %}<div class="cell-sub" style="margin-top:6px">Pick a project (top left) to open its stages.</div>{% endif %}</div></div></div>
+<div class="grid g-3">
+<div class="card"><div class="card-h"><h2>Replies to answer</h2></div><div class="card-b">
+{% for r, j in to_answer %}<div class="row" style="padding:6px 0;cursor:pointer" onclick="openPerson({{ j.id }})"><div class="avatar">{{ (j.name or '?')[:2]|upper }}</div><div class="grow"><div class="cell-main">{{ j.name }}</div><div class="cell-sub">{{ j.outlet.name if j.outlet else j.email }}</div></div></div>
+{% else %}<div class="cell-sub">Nothing waiting.{% if pitches_waiting %} {{ pitches_waiting }} pitch drafts are waiting for approval in the project's PR tab.{% endif %}</div>{% endfor %}</div></div>
+<div class="card"><div class="card-h"><h2>Journalist requests</h2><a class="btn sm ghost" style="margin-left:auto" href="/crm/requests">All</a></div><div class="card-b">
+{% for o in reqs %}<div style="padding:6px 0;border-bottom:1px solid var(--line-2)"><div class="cell-main ellipsis">{{ o.title }}</div><div class="cell-sub">{{ o.domain or (o.data or {}).get('source','') }}{% if (o.data or {}).get('deadline') %} · due {{ o.data.deadline }}{% endif %}</div></div>
+{% else %}<div class="cell-sub">No open requests. Connect the inbox that gets HARO / JournoLink emails in the project's Accounts tab.</div>{% endfor %}</div></div>
+<div class="card"><div class="card-h"><h2>Recent coverage</h2></div><div class="card-b">
+{% for a, j in coverage %}<div style="padding:6px 0;border-bottom:1px solid var(--line-2)"><div class="cell-main ellipsis">{% if a.url %}<a href="{{ a.url }}" target="_blank" rel="noopener">{{ a.summary or a.url }}</a>{% else %}{{ a.summary }}{% endif %}</div><div class="cell-sub">{{ j.name }} · {{ a.created_at.strftime('%d %b') }}</div></div>
+{% else %}<div class="cell-sub">No coverage logged yet. Log it from a journalist's timeline.</div>{% endfor %}</div></div>
+</div>
+{% endblock %}

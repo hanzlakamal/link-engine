@@ -82,3 +82,31 @@ def test_media_screens():
         assert "Met at conference" in r.text and "shopnews.io" in r.text
         assert c.get("/media/outlets").status_code == 200
         assert "bob@shopnews.io" in c.get("/media/export.csv").text
+
+
+def test_crm_shell_pages():
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+    with TestClient(app) as c:
+        c.post("/login", data={"email": "admin@test.com", "password": "pw"})
+        c.post("/media/import", data={"text": CSV, "step": "run", "map_0": "name", "map_1": "email", "map_2": "outlet", "map_3": "outlet_domain"})
+        with SessionLocal() as s:
+            p = Project(name="Cleanload", domain="cleanload.app")
+            s.add(p)
+            s.commit()
+            j = s.query(PRJournalist).filter_by(email="bob@shopnews.io").one()
+            prcrm.relation(s, p.id, j.id)
+            prcrm.log(s, j.id, "email_out", "Pitch", p.id)
+            prcrm.set_stage(s, p.id, j.id, "replied")
+            s.commit()
+            pid, jid = p.id, j.id
+        r = c.get("/crm")
+        assert r.status_code == 200 and "Pitches sent" in r.text and "Bob Ray" in r.text
+        r = c.get(f"/crm/project?pid={pid}&back=/media", follow_redirects=False)
+        assert r.headers["location"] == "/media"
+        r = c.get("/media")
+        assert "Replied" in r.text and "Cleanload" in r.text
+        r = c.get(f"/media/j/{jid}?partial=1")
+        assert r.status_code == 200 and "<html" not in r.text and "Timeline" in r.text
+        assert c.get("/crm/requests").status_code == 200
